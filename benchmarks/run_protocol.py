@@ -248,7 +248,7 @@ def sanitize_report(value, replacements: dict[str, str] | None = None):
         for path, replacement in sorted(roots.items(), key=lambda item: len(item[0]), reverse=True):
             variants = {path, path.replace("\\", "/"), path.replace("/", "\\")}
             for variant in sorted(variants, key=len, reverse=True):
-                value = re.sub(re.escape(variant), lambda _: replacement, value, flags=re.IGNORECASE if os.name == "nt" else 0)
+                value = re.sub(re.escape(variant), lambda _, replacement=replacement: replacement, value, flags=re.IGNORECASE if os.name == "nt" else 0)
         return value
     if isinstance(value, list):
         return [sanitize_report(item, roots) for item in value]

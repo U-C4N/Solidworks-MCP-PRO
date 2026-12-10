@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.8.0 — 2026-12-10
+
+No live SOLIDWORKS acceptance run: 0.8.0 is verified by offline unit tests and fakes
+only. The live evidence in [docs/validation-v0.7.0.md](docs/validation-v0.7.0.md)
+belongs to 0.7.0.
+
+- R1 Write authorization: `close_part(save=True)` and saves onto a document's own
+  file need edit rights; lasting PRO bridge edits need rights or `allow_edit=true`,
+  which adopts the active document only when its path equals `document_path`.
+- R2 Hung COM calls: the STA worker reports a stall after its budget (300 s,
+  `SOLIDWORKS_MCP_PRO_STALL_SECONDS`), new work fails fast with
+  `NATIVE_WORKER_STALLED`, open SOLIDWORKS dialogs are listed, and an OLE message
+  filter retries busy-server rejections for up to 30 s.
+- R3 Operation registry: finished operations become bounded tombstones persisted in
+  `operations.jsonl`; replaying an evicted key returns `OPERATION_RESULT_EXPIRED`
+  and never re-runs CAD, and codes such as `OUTPUT_EXISTS` survive.
+- R4 One error envelope: every failure carries `code`, `message`, `hint`,
+  `retryable`, `mutation_started`, and `field` for schema violations.
+- R5 Paths: `~` and `%NAME%` are expanded, and relative output/open paths fail with
+  `RELATIVE_PATH` instead of resolving against the server's working directory.
+- R6 SOLIDWORKS 2027 and non-English installs: `keep_inside` cuts use a mid-plane
+  blind cut, `make_drawing` finds the isometric view by orientation, and the input
+  dimension preference is restored after a crash.
+- R7 Discoverability: real descriptions for all 88 native tools and their fields,
+  grouped `pro_tool_help`, `solidworks-mcp-pro --selftest [--offline]` and
+  `docs/compatibility.md`.
+- R8 Packaging prep (nothing uploaded): `mcp>=1.30,<2`, classifiers, `server.json`
+  for the MCP Registry, Ruff `B`/`PLE`, and a CI matrix for Python 3.11–3.13 with a
+  wheel build, `twine check` and an installed-wheel self-test.
+- R9 Docs: `docs/troubleshooting.md`, `SECURITY.md`, `CONTRIBUTING.md`, a user
+  quickstart without `-Dev`, and an updated agent guide.
+
 ## 0.7.0 — 2026-11-04
 
 - Replace the external CAD MCP runtime and adapted guard with an independent

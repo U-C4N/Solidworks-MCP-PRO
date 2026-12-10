@@ -526,8 +526,9 @@ def test_failed_command_setup_restores_application_mode_before_returning(cad):
     session._sw = app
     called = []
 
-    with pytest.raises(Exception):
+    with pytest.raises(CadError) as raised:
         session.run_guarded(lambda: called.append(True))
+    assert raised.value.code == "COMMAND_MODE_SETUP_FAILED"
     assert called == []
     assert app.CommandInProgress is False
     assert model.Extension.start_count == 0

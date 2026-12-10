@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.U-C4N/solidworks-mcp-pro",
+  "description": "Drive SOLIDWORKS on Windows: native CAD tools, verified engineering workflows and Visualize renders",
+  "version": "0.8.0",
+  "repository": {
+    "url": "https://github.com/U-C4N/Solidworks-MCP-PRO",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "solidworks-mcp-pro",
+      "version": "0.8.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

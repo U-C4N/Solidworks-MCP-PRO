@@ -1,11 +1,13 @@
+<!-- mcp-name: io.github.U-C4N/solidworks-mcp-pro -->
+
 <div align="center">
 
 # SolidWorks MCP PRO
 
 **An independent CAD automation engine. Verified geometry. Native product renders.**
 
-[![Version](https://img.shields.io/badge/release-v0.7.0-14b8a6)](https://github.com/U-C4N/Solidworks-MCP-PRO/releases/tag/v0.7.0)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-v0.8.0-14b8a6)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/native_CAD-Windows-0078D4)](#requirements)
 [![Engine](https://img.shields.io/badge/CAD_tools-88_independent-22c55e)](docs/native-engine.md)
 [![License](https://img.shields.io/badge/license-MIT-slategray)](LICENSE)
@@ -18,7 +20,19 @@
 
 A local **Model Context Protocol (MCP) server** that connects an AI assistant to your running SOLIDWORKS session. Build and inspect native models, test explicit requirements, compare isolated part variants, and produce real SOLIDWORKS Visualize images—with measurements and artifacts you can inspect.
 
-**v0.7.0 replaces the external CAD MCP dependency with 88 independently implemented tools.** The native binding, STA worker, document policy, geometry operations and transaction guard live in this repository. SOLIDWORKS supplies the licensed CAD application and geometry kernel. [Engine architecture and tool catalogue](docs/native-engine.md).
+**88 independently implemented CAD tools since v0.7.0.** The native binding, STA worker, document policy, geometry operations and transaction guard live in this repository. SOLIDWORKS supplies the licensed CAD application and geometry kernel. [Engine architecture and tool catalogue](docs/native-engine.md).
+
+### What's new in 0.8.0
+
+- **Safer edits:** `close_part(save=True)`, saves onto a document's own file and lasting PRO edits need edit rights; PRO edit tools accept `allow_edit=true` for the exact active document.
+- **No more silent hangs:** a stalled COM call makes new work fail fast with `NATIVE_WORKER_STALLED` and lists open SOLIDWORKS dialogs.
+- **No registry lockout:** finished operations are evicted into a bounded journal (`operations.jsonl`) that keeps replay protection across restarts.
+- **One error shape:** every failure carries `code`, `message`, `hint`, `retryable` and `mutation_started`. See [troubleshooting](docs/troubleshooting.md).
+- **Paths:** `~` and `%NAME%` expand; relative output paths fail with `RELATIVE_PATH`.
+- **SOLIDWORKS 2027 and localized installs:** fixed `keep_inside` cuts and isometric drawing views.
+- **Discoverability:** described native tools, grouped `pro_tool_help`, and `solidworks-mcp-pro --selftest`.
+
+0.8.0 is verified by offline unit tests only; it has had no live SOLIDWORKS acceptance run. The live evidence below is from v0.7.0. [Full changelog](CHANGELOG.md).
 
 | Full profile | Compact profile | Parameter studies | Product shot packs |
 |:---:|:---:|:---:|:---:|
@@ -45,7 +59,7 @@ A local **Model Context Protocol (MCP) server** that connects an AI assistant to
 
 > Produce a square hero shot, a landscape front view, and a portrait product shot. Use the project rendering route and show the contact sheet.
 
-### Real output, from a real acceptance run
+### Real output, from the v0.7.0 acceptance run
 
 ![Native SOLIDWORKS Visualize product shots in three aspect ratios](docs/assets/product-shot-pack-v0.7.0.png)
 
@@ -55,15 +69,17 @@ The acceptance fixture also verified a **40 mm component clearance**, three inde
 
 ## Quick start
 
-Use **64-bit Python 3.11+**; Python **3.12** is recommended for this local COM setup. Native CAD requires Windows and licensed SOLIDWORKS. Rendering additionally requires an installed, licensed Visualize setup.
+Use **64-bit Python 3.11–3.13**; Python **3.12** is recommended for this local COM setup. Native CAD requires Windows and licensed SOLIDWORKS. Rendering additionally requires an installed, licensed Visualize setup.
 
 ```powershell
 git clone https://github.com/U-C4N/Solidworks-MCP-PRO.git
 cd Solidworks-MCP-PRO
-.\scripts\setup.ps1 -Dev
+.\scripts\setup.ps1
 .\.venv\Scripts\python.exe -m solidworks_mcp_pro --version
-.\.venv\Scripts\python.exe -m solidworks_mcp_pro --doctor
+.\.venv\Scripts\python.exe -m solidworks_mcp_pro --selftest
 ```
+
+Contributors use `.\scripts\setup.ps1 -Dev` for the test and lint tools; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Setup generates client snippets in `artifacts/configs/`. Merge the appropriate snippet into your existing client configuration, then reconnect the MCP server. Existing client settings are preserved. [Complete client setup](docs/clients.md).
 
@@ -199,9 +215,11 @@ Concise responses retain counts, failures, cleanup and report links. Full eviden
 
 ## Verification
 
-**1,684 local Windows tests passed**, alongside Ruff and the 123-tool stdio smoke check. Automated tests, Windows COM contracts and real CAD acceptance are reported separately. The independent engine is tested with the external CAD MCP package uninstalled. **All 88 distinct CAD tools have passing native fixtures**, combining the full catalogue run and a disclosed focused UI-restoration retest. [Exact coverage and evidence](docs/validation-v0.7.0.md). The GitHub matrix covers Windows/Linux with Python 3.11/3.12; Windows COM contracts are skipped on Linux.
+**0.8.0: 1,990 local Windows tests passed**, alongside Ruff. These are offline unit tests with fakes; 0.8.0 has had no live SOLIDWORKS acceptance run. The GitHub matrix covers Windows/Linux with Python 3.11–3.13, plus a Windows wheel build that runs `twine check` and the installed `--selftest --offline`; Windows COM contracts are skipped on Linux.
 
-Real acceptance on **SOLIDWORKS 2026 SP4.1** checked analytic plate volume, an intentionally failing requirement, three isolated variants, assembly bounds/clearance/mass, add-in renders, project-camera shot packs, and verified cleanup. This is evidence for the documented fixture and installation, not universal CAD or renderer compatibility.
+**v0.7.0 live evidence:** all 88 distinct CAD tools had passing native fixtures, combining the full catalogue run and a disclosed focused UI-restoration retest, with the independent engine tested with the external CAD MCP package uninstalled. [Exact coverage and evidence](docs/validation-v0.7.0.md).
+
+Real v0.7.0 acceptance on **SOLIDWORKS 2026 SP4.1** checked analytic plate volume, an intentionally failing requirement, three isolated variants, assembly bounds/clearance/mass, add-in renders, project-camera shot packs, and verified cleanup. This is evidence for the documented fixture and installation, not universal CAD or renderer compatibility.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
@@ -223,7 +241,7 @@ Native opt-in acceptance uses newly generated scratch documents and requires an 
 
 | Capability | Required environment |
 |---|---|
-| Offline mesh tools and portable tests | Python 3.11+; no SOLIDWORKS session required. |
+| Offline mesh tools and portable tests | Python 3.11–3.13; no SOLIDWORKS session required. |
 | Native CAD workflows | Windows, installed/licensed SOLIDWORKS. |
 | Add-in rendering | Installed/licensed Visualize with 2025+ add-in API. |
 | Part-grouped SVPJ export / native project opening | 2026+ API. |
@@ -233,7 +251,7 @@ Native opt-in acceptance uses newly generated scratch documents and requires an 
 
 - All native COM work is serialized on one STA worker. Independent automation clients do not share PRO's lease.
 - Plans are sequential and non-atomic. Earlier successful steps may remain after a later failure.
-- Operation and request-ID memory lasts for one server process. After a restart or uncertain timeout, inspect native state before resubmitting.
+- Request-ID replay protection and last-known operation status persist in `<workspace>/operations.jsonl`. After a restart or uncertain timeout, inspect native state before resubmitting.
 - Model identity, dimension names, tolerances, material choices, and movement targets must be explicit. Measurements do not establish manufacturing correctness.
 - Native scene/RealView behavior depends on the local installation. RGB readback does not prove Visualize `.p2m` fidelity.
 - The connection doctor checks identity and catalogue evidence; it does not start CAD. An offline doctor report cannot establish another chat's live connection.
@@ -258,6 +276,7 @@ flowchart LR
 | Get connected | Workflows and evidence | Rendering and internals |
 |---|---|---|
 | [Client setup](docs/clients.md) | [Engineering workflows](docs/engineering-workflows.md) | [Visualize integration](docs/visualize.md) |
+| [Troubleshooting](docs/troubleshooting.md) | [Changelog](CHANGELOG.md) | [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) |
 | [Configuration examples](configs/) | [v0.7.0 verification](docs/validation-v0.7.0.md) | [Animation groundwork](docs/animation.md) |
 | [Releases and packages](https://github.com/U-C4N/Solidworks-MCP-PRO/releases) | [Earlier workflow contracts](docs/fast-workflows.md) | [Historical performance evidence](docs/performance-benchmark.md) |
 

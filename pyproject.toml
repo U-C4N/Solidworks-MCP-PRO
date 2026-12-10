@@ -4,18 +4,33 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "solidworks-mcp-pro"
-version = "0.7.0"
+version = "0.8.0"
 description = "Verified SolidWorks engineering: design requirements, isolated variants and native Visualize shot packs"
 requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
-dependencies = ["mcp==1.30.0", "jsonschema>=4.23,<5", "Pillow>=11,<13", "comtypes==1.4.17; sys_platform == 'win32'", "pywin32>=310; sys_platform == 'win32'"]
+keywords = ["solidworks", "mcp", "cad", "model-context-protocol", "automation"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Manufacturing",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = ["mcp>=1.30,<2", "jsonschema>=4.23,<5", "Pillow>=11,<13", "comtypes==1.4.17; sys_platform == 'win32'", "pywin32>=310; sys_platform == 'win32'"]
 
 [project.urls]
+Homepage = "https://github.com/U-C4N/Solidworks-MCP-PRO"
 Repository = "https://github.com/U-C4N/Solidworks-MCP-PRO"
 Issues = "https://github.com/U-C4N/Solidworks-MCP-PRO/issues"
 Changelog = "https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/U-C4N/Solidworks-MCP-PRO/tree/main/docs"
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2", "ruff>=0.11"]
@@ -41,4 +56,5 @@ line-length = 110
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "B", "PLE"]
+ignore = ["B905"]

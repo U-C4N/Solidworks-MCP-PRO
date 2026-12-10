@@ -1,12 +1,14 @@
 name: tests
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   offline:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ['3.11', '3.12']
+        python: ['3.11', '3.12', '3.13']
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -17,3 +19,27 @@ jobs:
       - run: python -m pytest -q
       - run: python -m ruff check src tests scripts benchmarks
       - run: python scripts/smoke_stdio.py
+
+  # Builds and checks the distribution only. There is deliberately no upload step:
+  # publishing to PyPI or the MCP Registry is a manual maintainer action.
+  wheel:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --upgrade pip build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+        shell: bash
+      - name: Install the wheel into a fresh venv
+        shell: bash
+        run: |
+          python -m venv wheel-venv
+          wheel-venv/Scripts/python.exe -m pip install dist/*.whl
+      - name: Run the installed command
+        shell: bash
+        run: |
+          wheel-venv/Scripts/solidworks-mcp-pro --version
+          wheel-venv/Scripts/solidworks-mcp-pro --selftest --offline

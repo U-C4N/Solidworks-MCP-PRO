@@ -1,3 +1,5 @@
+> **Note:** 0.8.0 is unit-tested only; no live SOLIDWORKS acceptance run was made for it. The latest live evidence is [docs/validation-v0.7.0.md](validation-v0.7.0.md). The record below is the historical v0.1.0 acceptance.
+
 # Historical validation — v0.1.0, 3 November 2026
 
 This is the original acceptance record. See [v0.2.0 validation](validation-v0.2.0.md) and the [subsequent comparative benchmark](benchmark-results.md) for current evidence.
