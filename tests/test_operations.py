@@ -1,7 +1,9 @@
 import asyncio
+import json
 
 import pytest
 
+from solidworks_mcp_pro.native.errors import CadError
 from solidworks_mcp_pro.operations import OperationRegistry
 
 
@@ -197,7 +199,10 @@ def test_capacity_evicts_oldest_completed_unkeyed_only():
         keyed = await registry.run("keyed", good, key="keep")
         third = await registry.run("third", good)
         assert third["ok"]
-        assert (await registry.poll(first["operation_id"]))["error"]["code"] == "OPERATION_NOT_FOUND"
+        expired = await registry.poll(first["operation_id"])
+        assert expired["error"]["code"] == "OPERATION_EXPIRED"
+        assert expired["operation_status"] == "completed"
+        assert expired["operation_id"] == first["operation_id"]
         assert (await registry.poll(keyed["operation_id"]))["ok"]
         assert len(registry.list_recent()) == 2
         assert registry.list_recent()[0]["name"] == "third"
@@ -205,18 +210,31 @@ def test_capacity_evicts_oldest_completed_unkeyed_only():
     run(scenario())
 
 
-def test_keyed_completed_entries_are_not_evicted():
+def test_keyed_completed_entries_are_tombstoned_and_never_rerun():
     async def scenario():
+        calls = []
+
+        async def factory():
+            calls.append(1)
+            return {"ok": True}
+
         registry = OperationRegistry(1)
-        first = await registry.run("cad", good, key="keep")
-        assert (await registry.run("new", good))["error"]["code"] == "OPERATION_CAPACITY"
-        replay = await registry.run("cad", good, key="keep")
-        assert replay["replayed"] and replay["operation_id"] == first["operation_id"]
+        first = await registry.run("cad", factory, key="keep")
+        assert (await registry.run("new", good))["ok"]
+        replay = await registry.run("cad", factory, key="keep")
+        assert replay["ok"] is False
+        assert replay["error"]["code"] == "OPERATION_RESULT_EXPIRED"
+        assert replay["replayed"] is True
+        assert replay["operation_id"] == first["operation_id"]
+        assert replay["operation_status"] == "completed"
+        conflict = await registry.run("other", factory, key="keep")
+        assert conflict["error"]["code"] == "OPERATION_KEY_CONFLICT"
+        assert len(calls) == 1
 
     run(scenario())
 
 
-def test_cancelled_factory_is_indeterminate_and_never_evicted():
+def test_cancelled_factory_is_indeterminate_and_evicted_last():
     async def scenario():
         async def factory():
             raise asyncio.CancelledError()
@@ -225,8 +243,206 @@ def test_cancelled_factory_is_indeterminate_and_never_evicted():
         result = await registry.run("cad", factory)
         assert result["status"] == "indeterminate"
         assert result["error"]["code"] == "OPERATION_INDETERMINATE"
-        assert (await registry.run("next", good))["error"]["code"] == "OPERATION_CAPACITY"
-        assert (await registry.poll(result["operation_id"]))["status"] == "indeterminate"
+        assert (await registry.run("next", good))["ok"]
+        expired = await registry.poll(result["operation_id"])
+        assert expired["error"]["code"] == "OPERATION_EXPIRED"
+        assert expired["operation_status"] == "indeterminate"
+
+    run(scenario())
+
+
+def test_indeterminate_is_evicted_after_completed():
+    async def scenario():
+        async def cancelled():
+            raise asyncio.CancelledError()
+
+        registry = OperationRegistry(2)
+        lost = await registry.run("lost", cancelled)
+        done = await registry.run("done", good)
+        assert (await registry.run("next", good))["ok"]
+        assert (await registry.poll(lost["operation_id"]))["status"] == "indeterminate"
+        assert (await registry.poll(done["operation_id"]))["error"]["code"] == "OPERATION_EXPIRED"
+
+    run(scenario())
+
+
+def test_many_sequential_keyed_runs_never_lock_out():
+    async def scenario():
+        registry = OperationRegistry(256)
+        for index in range(300):
+            assert (await registry.run("cad", good, key=f"k{index}"))["ok"]
+
+    run(scenario())
+
+
+def test_tombstones_are_bounded():
+    async def scenario():
+        registry = OperationRegistry(1, max_tombstones=2)
+        ids = [(await registry.run(f"n{index}", good))["operation_id"] for index in range(4)]
+        assert (await registry.poll(ids[0]))["error"]["code"] == "OPERATION_NOT_FOUND"
+        assert (await registry.poll(ids[1]))["error"]["code"] == "OPERATION_EXPIRED"
+        assert (await registry.poll("op_never_seen"))["error"]["code"] == "OPERATION_NOT_FOUND"
+
+    run(scenario())
+    for maximum in (0, -1, True, 1.5):
+        with pytest.raises(ValueError):
+            OperationRegistry(1, max_tombstones=maximum)
+
+
+def test_journal_survives_restart(tmp_path):
+    journal = tmp_path / "ops.jsonl"
+
+    async def first_process():
+        registry = OperationRegistry(journal_path=journal)
+        assert registry.journal_path == journal
+        return await registry.run("cad", good, key="a")
+
+    first = run(first_process())
+    assert first["ok"]
+
+    async def second_process():
+        calls = []
+
+        async def factory():
+            calls.append(1)
+            return {"ok": True}
+
+        registry = OperationRegistry(journal_path=journal)
+        replay = await registry.run("cad", factory, key="a")
+        assert replay["error"]["code"] == "OPERATION_RESULT_EXPIRED"
+        assert replay["replayed"] is True and replay["operation_id"] == first["operation_id"]
+        assert not calls
+        polled = await registry.poll(first["operation_id"])
+        assert polled["error"]["code"] == "OPERATION_EXPIRED"
+        assert polled["operation_status"] == "completed"
+        assert registry.journal_error is None
+
+    run(second_process())
+
+
+def test_journal_started_only_reloads_as_indeterminate(tmp_path):
+    journal = tmp_path / "ops.jsonl"
+    record = {"event": "started", "operation_id": "op_x", "name": "cad", "key": "k",
+              "status": "running", "at": "2026-12-10T00:00:00+00:00"}
+    journal.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    async def scenario():
+        registry = OperationRegistry(journal_path=journal)
+        polled = await registry.poll("op_x")
+        assert polled["error"]["code"] == "OPERATION_EXPIRED"
+        assert polled["operation_status"] == "indeterminate"
+        assert "restart" in polled["error"]["message"]
+        replay = await registry.run("cad", good, key="k")
+        assert replay["error"]["code"] == "OPERATION_RESULT_EXPIRED"
+        assert replay["operation_status"] == "indeterminate"
+
+    run(scenario())
+
+
+def test_journal_garbage_missing_folder_and_compaction(tmp_path):
+    garbage = tmp_path / "garbage.jsonl"
+    finished = {"event": "finished", "operation_id": "op_ok", "name": "cad", "key": None,
+                "status": "failed", "at": "2026-12-10T00:00:00+00:00"}
+    garbage.write_text(
+        "not json\n[1, 2]\n{\"event\": \"other\"}\n\n" + json.dumps(finished) + "\n{broken",
+        encoding="utf-8",
+    )
+    nested = tmp_path / "missing" / "deeper" / "ops.jsonl"
+    compact = tmp_path / "compact.jsonl"
+
+    async def scenario():
+        registry = OperationRegistry(journal_path=garbage)
+        polled = await registry.poll("op_ok")
+        assert polled["error"]["code"] == "OPERATION_EXPIRED"
+        assert polled["operation_status"] == "failed"
+        assert (await registry.run("cad", good))["ok"]
+
+        registry = OperationRegistry(journal_path=nested)
+        assert (await registry.run("cad", good))["ok"]
+        assert nested.is_file()
+
+        registry = OperationRegistry(journal_path=compact, max_tombstones=2)
+        for index in range(12):
+            assert (await registry.run("cad", good, key=f"k{index}"))["ok"]
+        assert len(compact.read_text(encoding="utf-8").splitlines()) <= 8
+        assert registry.journal_error is None
+
+        reloaded = OperationRegistry(journal_path=compact, max_tombstones=2)
+        assert (await reloaded.run("cad", good, key="k11"))["error"]["code"] == "OPERATION_RESULT_EXPIRED"
+
+    run(scenario())
+
+
+def test_journal_write_error_never_fails_operation(tmp_path):
+    directory = tmp_path / "journal_is_a_directory"
+    directory.mkdir()
+
+    async def scenario():
+        registry = OperationRegistry(journal_path=directory)
+        result = await registry.run("cad", good, key="a")
+        assert result["ok"] and result["status"] == "completed"
+        assert registry.journal_error
+
+    run(scenario())
+
+
+class CodedError(RuntimeError):
+    def __init__(self, message, code, retryable):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
+
+def test_exception_code_and_retryable_survive():
+    async def scenario():
+        async def busy():
+            raise CodedError("renderer busy", "VISUALIZE_RENDERER_BUSY", True)
+
+        result = await OperationRegistry().run("render", busy)
+        assert result["status"] == "failed"
+        assert result["error"]["code"] == "VISUALIZE_RENDERER_BUSY"
+        assert result["retryable"] is True
+
+        async def plain():
+            raise RuntimeError("boom")
+
+        result = await OperationRegistry().run("render", plain)
+        assert result["error"]["code"] == "OPERATION_FAILED"
+
+        async def bad_code():
+            raise CodedError("lower", "lower_case", False)
+
+        result = await OperationRegistry().run("render", bad_code)
+        assert result["error"]["code"] == "OPERATION_FAILED"
+
+    run(scenario())
+
+
+def test_prefixed_value_error_keeps_code_and_is_not_indeterminate():
+    async def scenario():
+        async def factory():
+            raise ValueError("OUTPUT_EXISTS: choose a new path or explicitly pass overwrite=true")
+
+        result = await OperationRegistry().run("export", factory)
+        assert result["status"] == "failed"
+        assert result["error"]["code"] == "OUTPUT_EXISTS"
+        assert result["error"]["message"] == "choose a new path or explicitly pass overwrite=true"
+        assert result.get("outcome_may_be_indeterminate") is not True
+
+    run(scenario())
+
+
+def test_cad_error_details_survive():
+    async def scenario():
+        async def factory():
+            raise CadError("NATIVE_WORKER_STALLED", "x", retryable=True, mutation_started=False)
+
+        result = await OperationRegistry().run("cad", factory)
+        assert result["error"]["code"] == "NATIVE_WORKER_STALLED"
+        assert result["error"]["message"] == "x"
+        assert result["retryable"] is True
+        assert result["mutation_started"] is False
+        assert result.get("outcome_may_be_indeterminate") is not True
 
     run(scenario())
 

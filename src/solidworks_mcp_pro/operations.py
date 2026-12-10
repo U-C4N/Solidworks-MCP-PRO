@@ -3,6 +3,9 @@
 Only the server process owns these tasks. A request timeout or cancellation
 does not cancel its CAD/render call. Process termination is outside this
 guarantee; callers must inspect SolidWorks before resubmitting uncertain work.
+An optional JSON-lines journal keeps key replay protection and last-known
+status across restarts; work started but never finished reads back as
+indeterminate.
 """
 
 from __future__ import annotations
@@ -13,9 +16,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import math
+import os
+from pathlib import Path
+import re
 import time
 from typing import Awaitable, Callable
 from uuid import uuid4
+
+_CODE = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
+_CODE_PREFIX = re.compile(r"([A-Z][A-Z0-9_]{2,63}): ")
+_FINAL_STATUSES = frozenset({"completed", "failed", "indeterminate"})
 
 
 def _now() -> str:
@@ -24,6 +34,48 @@ def _now() -> str:
 
 def _error(code: str, message: str, *, status: str = "rejected", **extra) -> dict:
     return {"ok": False, "status": status, "error": {"code": code, "message": message}, **extra}
+
+
+def _exception_attribute(exc: BaseException, name: str):
+    value = getattr(exc, name, None)
+    if value is None:
+        details = getattr(exc, "details", None)
+        if isinstance(details, dict):
+            value = details.get(name)
+    return value
+
+
+def _failure_from_exception(exc: Exception) -> dict:
+    """Keep a stable UPPER_SNAKE code and retry evidence carried by the exception."""
+    text = str(exc)
+    code = getattr(exc, "code", None)
+    message = None
+    if isinstance(code, str) and _CODE.fullmatch(code):
+        own_message = getattr(exc, "message", None)
+        if isinstance(own_message, str):
+            message = own_message
+        elif text.startswith(code + ": "):
+            message = text[len(code) + 2:]
+        else:
+            message = text
+    else:
+        code = None
+        match = _CODE_PREFIX.match(text)
+        if match:
+            code, message = match.group(1), text[match.end():]
+    if code is None:
+        code, message = "OPERATION_FAILED", f"{type(exc).__name__}: {text}"
+    extra: dict = {}
+    retryable = _exception_attribute(exc, "retryable")
+    if type(retryable) is bool:
+        extra["retryable"] = retryable
+    mutation_started = _exception_attribute(exc, "mutation_started")
+    if type(mutation_started) is bool:
+        extra["mutation_started"] = mutation_started
+    # ValueErrors are pre-COM validation failures; nothing was sent to CAD.
+    if mutation_started is not False and not isinstance(exc, ValueError):
+        extra["outcome_may_be_indeterminate"] = True
+    return _error(code, message[:500], status="failed", **extra)
 
 
 @dataclass
@@ -53,22 +105,185 @@ class _Operation:
 class OperationRegistry:
     """Retain strong task references and poll results without automatic retries.
 
-    Capacity includes active and finished operations. At capacity only the
-    oldest finished, unkeyed operation can be evicted. Running, indeterminate
-    and keyed operations are never evicted: losing a key would allow a retry
-    to repeat a mutation. If no entry can be evicted, new work is rejected.
+    Capacity includes active and finished operations. At capacity the oldest
+    completed/failed operation is evicted first, then the oldest indeterminate
+    one; running operations are never evicted. An evicted operation leaves a
+    tombstone (id, name, key, last status) so its key can never start a second
+    mutation: replaying it returns OPERATION_RESULT_EXPIRED, polling its id
+    returns OPERATION_EXPIRED. Tombstones are bounded by max_tombstones.
 
     The same key and name reuses its task/result. The caller must separately
     validate that a reused key refers to the same payload (WorkflowEngine does
-    this for plans). Registry state and key protection last for this process.
+    this for plans). With journal_path, key protection and last-known status
+    survive a restart; journal I/O failures never fail an operation and are
+    kept in journal_error.
     """
 
-    def __init__(self, max_operations: int = 256) -> None:
+    def __init__(
+        self,
+        max_operations: int = 256,
+        *,
+        journal_path: Path | str | None = None,
+        max_tombstones: int = 4096,
+    ) -> None:
         if type(max_operations) is not int or max_operations < 1:
             raise ValueError("max_operations must be a positive integer")
+        if type(max_tombstones) is not int or max_tombstones < 1:
+            raise ValueError("max_tombstones must be a positive integer")
         self.max_operations = max_operations
+        self.max_tombstones = max_tombstones
+        self.journal_path: Path | None = None if journal_path is None else Path(journal_path)
+        self.journal_error: str | None = None
         self._operations: dict[str, _Operation] = {}
         self._keys: dict[str, str] = {}
+        self._tombstones: dict[str, dict] = {}
+        self._tombstone_keys: dict[str, str] = {}
+        # Latest journal record per operation, ordered by most recent event.
+        self._journal_records: dict[str, dict] = {}
+        self._journal_lines = 0
+        self._load_journal()
+
+    # -- tombstones -------------------------------------------------------
+
+    def _add_tombstone(self, tombstone: dict) -> None:
+        operation_id = tombstone["operation_id"]
+        self._tombstones.pop(operation_id, None)
+        self._tombstones[operation_id] = tombstone
+        if tombstone["key"] is not None:
+            self._tombstone_keys[tombstone["key"]] = operation_id
+        while len(self._tombstones) > self.max_tombstones:
+            oldest_id = next(iter(self._tombstones))
+            oldest = self._tombstones.pop(oldest_id)
+            if oldest["key"] is not None and self._tombstone_keys.get(oldest["key"]) == oldest_id:
+                del self._tombstone_keys[oldest["key"]]
+
+    def _evict(self, operation: _Operation) -> None:
+        del self._operations[operation.operation_id]
+        if operation.key is not None and self._keys.get(operation.key) == operation.operation_id:
+            del self._keys[operation.key]
+        self._add_tombstone({
+            "operation_id": operation.operation_id,
+            "name": operation.name,
+            "key": operation.key,
+            "status": operation.status,
+            "finished_at": operation.finished_at,
+        })
+
+    @staticmethod
+    def _expired(code: str, tombstone: dict, **extra) -> dict:
+        if tombstone["finished_at"] is None:
+            message = (
+                "The server restarted before this operation finished; CAD may have changed. "
+                "Inspect SolidWorks before submitting new work."
+            )
+        else:
+            message = (
+                f"The operation finished ({tombstone['status']}) but its result is no longer retained; "
+                "it will not be run again."
+            )
+        return _error(
+            code, message, status="expired",
+            operation_id=tombstone["operation_id"], operation_status=tombstone["status"],
+            name=tombstone["name"], finished_at=tombstone["finished_at"], **extra,
+        )
+
+    # -- journal ----------------------------------------------------------
+
+    def _load_journal(self) -> None:
+        path = self.journal_path
+        if path is None:
+            return
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                lines = handle.readlines()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self.journal_error = f"{type(exc).__name__}: {exc}"
+            return
+        for line in lines:
+            if not line.strip():
+                continue
+            self._journal_lines += 1
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not self._valid_record(record):
+                continue
+            self._journal_records.pop(record["operation_id"], None)
+            self._journal_records[record["operation_id"]] = record
+        for record in self._journal_records.values():
+            finished = record["event"] == "finished"
+            self._add_tombstone({
+                "operation_id": record["operation_id"],
+                "name": record["name"],
+                "key": record["key"],
+                "status": record["status"] if finished else "indeterminate",
+                "finished_at": record.get("at") if finished else None,
+            })
+
+    @staticmethod
+    def _valid_record(record) -> bool:
+        if not isinstance(record, dict):
+            return False
+        if record.get("event") not in ("started", "finished"):
+            return False
+        if not isinstance(record.get("operation_id"), str) or not record["operation_id"]:
+            return False
+        if not isinstance(record.get("name"), str):
+            return False
+        if record.get("key") is not None and not isinstance(record.get("key"), str):
+            return False
+        record.setdefault("key", None)
+        if record["event"] == "finished" and record.get("status") not in _FINAL_STATUSES:
+            return False
+        return record.get("at") is None or isinstance(record.get("at"), str)
+
+    def _journal(self, event: str, operation: _Operation) -> None:
+        if self.journal_path is None:
+            return
+        record = {
+            "event": event,
+            "operation_id": operation.operation_id,
+            "name": operation.name,
+            "key": operation.key,
+            "status": operation.status,
+            "at": operation.finished_at if event == "finished" else operation.started_at,
+        }
+        self._journal_records.pop(operation.operation_id, None)
+        self._journal_records[operation.operation_id] = record
+        try:
+            self.journal_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.journal_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=True) + "\n")
+            self._journal_lines += 1
+            if self._journal_lines > 4 * self.max_tombstones:
+                self._compact_journal()
+        except (OSError, ValueError) as exc:
+            self.journal_error = f"{type(exc).__name__}: {exc}"
+
+    def _compact_journal(self) -> None:
+        """Rewrite the journal with the latest max_tombstones operations.
+
+        Still-running operations always keep their started record, so a
+        restart reads them back as indeterminate.
+        """
+        records = list(self._journal_records.items())
+        latest = set(operation_id for operation_id, _ in records[-self.max_tombstones:])
+        kept = {
+            operation_id: record for operation_id, record in records
+            if operation_id in latest or (
+                operation_id in self._operations and self._operations[operation_id].status == "running"
+            )
+        }
+        temporary = self.journal_path.with_name(self.journal_path.name + ".tmp")
+        with temporary.open("w", encoding="utf-8") as handle:
+            for record in kept.values():
+                handle.write(json.dumps(record, ensure_ascii=True) + "\n")
+        os.replace(temporary, self.journal_path)
+        self._journal_records = kept
+        self._journal_lines = len(kept)
 
     @staticmethod
     def _validate_wait(wait_seconds: float) -> None:
@@ -82,10 +297,11 @@ class OperationRegistry:
     def _make_room(self) -> bool:
         if len(self._operations) < self.max_operations:
             return True
-        for operation_id, operation in self._operations.items():
-            if operation.key is None and operation.status in {"completed", "failed"}:
-                del self._operations[operation_id]
-                return True
+        for evictable in ({"completed", "failed"}, {"indeterminate"}):
+            for operation in self._operations.values():
+                if operation.status in evictable:
+                    self._evict(operation)
+                    return True
         return False
 
     async def _perform(self, operation: _Operation, factory: Callable[[], Awaitable[dict]]) -> dict:
@@ -113,13 +329,11 @@ class OperationRegistry:
             )
         except Exception as exc:
             operation.status = "failed"
-            operation.result = _error(
-                "OPERATION_FAILED", f"{type(exc).__name__}: {str(exc)[:500]}", status="failed",
-                outcome_may_be_indeterminate=True,
-            )
+            operation.result = _failure_from_exception(exc)
         finally:
             operation.finished_at = _now()
             operation.duration_ms = round((time.monotonic() - operation.started_monotonic) * 1000, 3)
+            self._journal("finished", operation)
         return self._result(operation)
 
     @staticmethod
@@ -178,10 +392,15 @@ class OperationRegistry:
             result = await self._wait(operation, wait_seconds)
             result["replayed"] = True
             return result
+        if key is not None and key in self._tombstone_keys:
+            tombstone = self._tombstones[self._tombstone_keys[key]]
+            if tombstone["name"] != name:
+                return _error("OPERATION_KEY_CONFLICT", "This key already belongs to a different operation name")
+            return self._expired("OPERATION_RESULT_EXPIRED", tombstone, replayed=True)
 
         if not self._make_room():
             return _error(
-                "OPERATION_CAPACITY", "Registry is full of running, indeterminate or keyed operations; no new work was started.",
+                "OPERATION_CAPACITY", "Registry is full of running operations; no new work was started.",
             )
 
         operation_id = "op_" + uuid4().hex
@@ -189,6 +408,7 @@ class OperationRegistry:
         self._operations[operation_id] = operation
         if key is not None:
             self._keys[key] = operation_id
+        self._journal("started", operation)
         operation.task = asyncio.create_task(self._perform(operation, factory), name=f"solidworks:{operation_id}")
         return await self._wait(operation, wait_seconds)
 
@@ -198,8 +418,12 @@ class OperationRegistry:
             self._validate_wait(wait_seconds)
         except ValueError as exc:
             return _error("INVALID_ARGUMENT", str(exc))
-        if type(operation_id) is not str or operation_id not in self._operations:
-            return _error("OPERATION_NOT_FOUND", "Unknown or expired operation_id")
+        if type(operation_id) is not str:
+            return _error("OPERATION_NOT_FOUND", "Unknown operation_id")
+        if operation_id not in self._operations:
+            if operation_id in self._tombstones:
+                return self._expired("OPERATION_EXPIRED", self._tombstones[operation_id])
+            return _error("OPERATION_NOT_FOUND", "Unknown operation_id")
         return await self._wait(self._operations[operation_id], wait_seconds)
 
     def list_recent(self) -> list[dict]:
