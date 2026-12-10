@@ -35,19 +35,39 @@ def handler(name: str):
     raise CadError("ENGINE_CONTRACT_INCOMPLETE", f"Native implementation missing for {name!r}.")
 
 
+def _described_schema(name: str, schema: dict) -> dict:
+    """Return a copy of one contract schema with field descriptions filled in.
+
+    A description already in contracts.json wins, then a "<tool>.<field>"
+    override, then the generic text for that field name.
+    """
+    from .descriptions import FIELD_DESCRIPTIONS
+
+    result = deepcopy(schema)
+    for field, spec in result.get("properties", {}).items():
+        if not isinstance(spec, dict) or spec.get("description"):
+            continue
+        text = FIELD_DESCRIPTIONS.get(f"{name}.{field}") or FIELD_DESCRIPTIONS.get(field)
+        if text:
+            spec["description"] = text
+    return result
+
+
 def list_tools() -> list[types.Tool]:
-    descriptions = {
-        "get_status": "Inspect the running CAD connection and exact current target without launching SOLIDWORKS.",
-        "new_part": "Create a new native part from the installed default template and make it the session target.",
-        "new_assembly": "Create a new native assembly from the installed default template.",
-        "activate_document": "Explicitly target an open document. Existing documents require allow_edit=true before modeling.",
-        "open_part": "Open a native part without overwriting it. allow_edit explicitly authorizes modifications.",
-        "open_assembly": "Open a native assembly without overwriting it. allow_edit explicitly authorizes modifications.",
-    }
-    return [types.Tool(name=name, description=descriptions.get(name,
-        f"{name.replace('_', ' ').capitalize()} through the independent native SOLIDWORKS engine. "
-        "Public geometry units are mm, degrees and kg. Inspect verified measurements and error evidence."),
-        inputSchema=deepcopy(schema)) for name, schema in contracts().items()]
+    from .descriptions import TOOL_DESCRIPTIONS
+
+    return [types.Tool(name=name, description=TOOL_DESCRIPTIONS[name], inputSchema=_described_schema(name, schema))
+            for name, schema in contracts().items()]
+
+
+def tool_groups() -> dict[str, list[str]]:
+    """Native tool names by implementing module, each list sorted."""
+    from . import assembly, documents, features, geometry, mesh, topology
+
+    known = contracts()
+    modules = {"documents": documents, "geometry": geometry, "features": features,
+               "assembly": assembly, "topology": topology, "mesh": mesh}
+    return {group: sorted(name for name in module.TOOLS if name in known) for group, module in modules.items()}
 
 
 def validate_coverage():

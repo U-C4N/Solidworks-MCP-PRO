@@ -1,0 +1,86 @@
+"""Every native tool and field carries a real, unit-bearing description."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from solidworks_mcp_pro.native.catalogue import READ_ONLY, contracts, list_tools, tool_groups
+from solidworks_mcp_pro.native.descriptions import FIELD_DESCRIPTIONS, TOOL_DESCRIPTIONS
+
+
+def test_every_contract_has_exactly_one_tool_description():
+    assert set(TOOL_DESCRIPTIONS) == set(contracts())
+    assert len(TOOL_DESCRIPTIONS) == 88
+
+
+@pytest.mark.parametrize("name", sorted(contracts()))
+def test_tool_description_length_and_no_placeholder(name):
+    text = TOOL_DESCRIPTIONS[name]
+    assert 40 <= len(text) <= 700, (name, len(text))
+    assert "through the independent native SOLIDWORKS engine" not in text
+
+
+@pytest.mark.parametrize("name", sorted(READ_ONLY))
+def test_read_only_tools_say_so(name):
+    assert "Read-only" in TOOL_DESCRIPTIONS[name]
+
+
+@pytest.mark.parametrize("name", ["activate_document", "open_part", "open_assembly", "close_part"])
+def test_edit_rights_tools_name_allow_edit(name):
+    assert "allow_edit" in TOOL_DESCRIPTIONS[name]
+
+
+def test_field_descriptions_are_nonempty_text():
+    assert FIELD_DESCRIPTIONS
+    for key, value in FIELD_DESCRIPTIONS.items():
+        assert isinstance(key, str) and key
+        assert isinstance(value, str) and value.strip(), key
+        if "." in key:
+            tool, prop = key.split(".", 1)
+            assert tool in contracts(), key
+            assert prop in contracts()[tool].get("properties", {}), key
+
+
+def test_list_tools_applies_tool_and_field_descriptions():
+    tools = list_tools()
+    assert len(tools) == 88
+    for tool in tools:
+        assert tool.description == TOOL_DESCRIPTIONS[tool.name]
+        for prop, schema in tool.inputSchema.get("properties", {}).items():
+            text = schema.get("description")
+            assert isinstance(text, str) and text.strip(), (tool.name, prop)
+            if prop.endswith("_mm"):
+                assert "mm" in text, (tool.name, prop, text)
+            if prop.endswith("_deg"):
+                assert "degree" in text, (tool.name, prop, text)
+
+
+def test_tool_specific_field_override_wins_over_generic():
+    by_name = {tool.name: tool for tool in list_tools()}
+    for key, value in FIELD_DESCRIPTIONS.items():
+        if "." not in key:
+            continue
+        tool, prop = key.split(".", 1)
+        if "description" in contracts()[tool]["properties"][prop]:
+            continue
+        assert by_name[tool].inputSchema["properties"][prop]["description"] == value
+
+
+def test_list_tools_never_mutates_contracts():
+    before = json.dumps(contracts(), sort_keys=True)
+    list_tools()
+    list_tools()
+    assert json.dumps(contracts(), sort_keys=True) == before
+
+
+def test_tool_groups_partition_the_catalogue():
+    groups = tool_groups()
+    assert set(groups) == {"documents", "geometry", "features", "assembly", "topology", "mesh"}
+    seen = set()
+    for values in groups.values():
+        assert values == sorted(values)
+        assert not seen & set(values)
+        seen |= set(values)
+    assert seen == set(contracts())
+    assert "open_part" in groups["documents"]
