@@ -12,6 +12,8 @@ NEW_WORKFLOWS = frozenset({"pro_diagnose", "pro_repair", "pro_colorize", "pro_re
 VIEW = {"type": "string", "enum": ["summary", "full"]}
 STRING = {"type": "string", "minLength": 1, "maxLength": 4096}
 REQUEST = {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}
+ALLOW_EDIT = {"type": "boolean", "default": False,
+              "description": "Adopt the active document for this edit when its path equals document_path."}
 
 
 def object_schema(properties, required=()):
@@ -44,11 +46,11 @@ def fast_tools():
             "actions": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": True,
                         "items": {"type": "string", "enum": ["reconnect", "resolve", "rebuild"]}},
             "components": {"type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": True,
-                           "items": STRING}, "result_view": VIEW,
+                           "items": STRING}, "allow_edit": dict(ALLOW_EDIT), "result_view": VIEW,
         }), False),
         ("pro_colorize", "Batch RGB on the exact active saved part or named top-level assembly components. Preflights all targets, reads back colors, redraws once. No save or rebuild.", object_schema({
             "document_path": STRING, "assignments": RGB_ASSIGNMENTS, "request_id": REQUEST,
-            "dry_run": {"type": "boolean", "default": False}, "result_view": VIEW,
+            "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT), "result_view": VIEW,
         }, ("document_path", "assignments", "request_id")), False),
         ("pro_render_job", "One job: diagnose, optional RGB, explicit explosion, framing, preview then final. Restores temporary poses/camera; leaves requested colors unsaved. Poll operation_id; do not resubmit.", object_schema({
             "document_path": STRING, "request_id": REQUEST,
@@ -59,16 +61,16 @@ def fast_tools():
             "width": {"type": "integer", "minimum": 64, "maximum": 4096},
             "height": {"type": "integer", "minimum": 64, "maximum": 4096},
             "passes": {"type": "integer", "minimum": 1, "maximum": 5000},
-            "denoiser": {"type": "boolean", "default": True}, "result_view": VIEW,
+            "denoiser": {"type": "boolean", "default": True}, "allow_edit": dict(ALLOW_EDIT), "result_view": VIEW,
         }, ("document_path", "request_id")), False),
         ("pro_result", "Retrieve an existing operation's full evidence or one image without rerunning CAD. Polling is image-free; use kind=image once for delivery.", object_schema({
             "operation_id": STRING,
             "kind": {"type": "string", "enum": ["details", "image"], "default": "details"},
             "artifact_id": STRING,
         }, ("operation_id",)), True),
-        ("pro_tool_help", "Get an exact native or PRO tool schema on demand. Native tools can be used through pro_run_plan; PRO workflows are not plan steps. No CAD call.", object_schema({
+        ("pro_tool_help", "Get an exact native or PRO tool schema on demand; without tool, list native tools by group, PRO tools and the compact set. Native tools can be used through pro_run_plan; PRO workflows are not plan steps. No CAD call.", object_schema({
             "tool": STRING,
-        }, ("tool",)), True),
+        }), True),
     ]
     result = [types.Tool(name=name, description=description, inputSchema=schema,
                         annotations=types.ToolAnnotations(readOnlyHint=read_only,

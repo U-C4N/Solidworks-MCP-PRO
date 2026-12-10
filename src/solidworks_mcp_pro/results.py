@@ -15,7 +15,7 @@ def summarize(data: dict, *, details: tuple[str, str] | None = None) -> dict:
         "passed", "source_unchanged", "active_document_restored", "csv_path", "csv_uri",
         "manifest_path", "manifest_uri", "contact_sheet", "manifest", "ranked_variants",
         "best_variant", "planned_variant_count", "source_document_unchanged", "state_unchanged",
-        "render_route",
+        "render_route", "hint", "retryable", "mutation_started", "field",
     }
     result = {key: deepcopy(value) for key, value in data.items() if key in fields}
     # Preserve actionable failures even if the operation stopped before producing

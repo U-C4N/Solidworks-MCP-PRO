@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+from collections import OrderedDict
+import hashlib
 from importlib import metadata, resources
 import json
 import math
@@ -19,12 +21,13 @@ from mcp.server.stdio import stdio_server
 
 from . import __version__
 from .backend import NativeBackend
+from .envelope import normalize_failure
 from .operations import OperationRegistry
 from .storage import ArtifactStore, CadLease, default_workspace
 from .visualization import build_viewer, inspect_stl, render_svg
 from .workflow import WorkflowEngine
 from .validation import augment_schema, normalize_args
-from .fast_tools import COMPACT_TOOLS, NEW_WORKFLOWS, VIEW, fast_tools
+from .fast_tools import ALLOW_EDIT, COMPACT_TOOLS, NEW_WORKFLOWS, VIEW, fast_tools
 from .release_tools import release_tools
 
 
@@ -34,6 +37,15 @@ READ_ONLY = {
     "list_bodies", "list_components", "get_assembly_bounding_box", "measure_distance",
     "check_interference", "check_printability", "slice_mesh", "compare_with_mesh",
 }
+# PRO tools that never wait on the execution lock; every other tool (native
+# calls and the remaining PRO tools) fails fast while the STA worker is stalled.
+LOCK_FREE = frozenset({
+    "pro_capabilities", "pro_operations", "pro_operation", "pro_audit_tail", "pro_tool_help",
+    "pro_result", "pro_inspect_stl", "pro_preview_stl", "pro_connection_doctor",
+})
+ERROR_ENVELOPE = ["code", "message", "hint", "retryable", "mutation_started", "field"]
+REQUEST_KEY_LIMIT = 4096
+LOCK_SLICE_SECONDS = 1.0
 
 
 def _schema(properties=None, required=()):
@@ -85,7 +97,7 @@ def pro_tools() -> list[types.Tool]:
         ("pro_visualize_open_project", "Request opening an existing local .SVPJ project through the native SOLIDWORKS Visualize 2026+ API, without UI automation. Reports API acceptance only; project loading is not independently verified.", {"path": STRING}, ("path",), False),
         ("pro_visualize_appearances", "Apply installed .p2m appearances to exact named components of the specified saved assembly. Validates every target before mutation; does not save the assembly or change its scene.", {
             "document_path": STRING,
-            "dry_run": {"type": "boolean", "default": False},
+            "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT),
             "assignments": {"type": "array", "minItems": 1, "maxItems": 128,
                 "items": _schema({"component": STRING, "material_path": STRING,
                     "color_rgb": {"type": "array", "minItems": 3, "maxItems": 3,
@@ -108,7 +120,7 @@ def pro_tools() -> list[types.Tool]:
             "disable_light_ids": {"type": "array", "minItems": 0, "maxItems": 64,
                 "uniqueItems": True, "items": {"type": "integer", "minimum": 0, "maximum": 255},
                 "description": "Exact native IDs from a fresh scene inspection; use instead of names when names are duplicated."},
-            "dry_run": {"type": "boolean", "default": False}}, ("document_path",), False),
+            "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT)}, ("document_path",), False),
         ("pro_visualize_camera", "Inspect or apply the exact saved model's active view orientation, framing and perspective for Visualize. This configures the model view, not a named camera entity or lens. No save. For custom orientation, from_direction points from model toward camera and up_direction is the desired up axis.", {
             "document_path": STRING,
             "action": {"type": "string", "enum": ["inspect", "apply"], "default": "inspect"},
@@ -128,7 +140,7 @@ def pro_tools() -> list[types.Tool]:
             "position_mm": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}},
             "target_mm": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}},
             "roll_deg": {"type": "number", "minimum": -3600, "maximum": 3600, "default": 0},
-            "activate": {"type": "boolean", "default": True}}, ("document_path",), False),
+            "activate": {"type": "boolean", "default": True}, "allow_edit": dict(ALLOW_EDIT)}, ("document_path",), False),
         ("pro_sheet_bend", "Create or update an owned geometric sheet-bending configuration in an exact saved part copy. Constant thickness, circular bends and conserved developed length; native solid volume is verified. This is geometric animation, not forming simulation. No save.", {
             "document_path": STRING,
             "angle_deg": {"type": "number", "anyOf": [{"const": 0}, {"minimum": 0.01, "maximum": 90}]},
@@ -141,15 +153,16 @@ def pro_tools() -> list[types.Tool]:
             "depth_mm": {"type": "number", "minimum": 0.1, "maximum": 10000, "default": 80},
             "thickness_mm": {"type": "number", "minimum": 0.01, "maximum": 1000, "default": 1.5},
             "flat_mm": {"type": "number", "minimum": 0.1, "maximum": 10000, "default": 36},
-            "inner_radius_mm": {"type": "number", "minimum": 0.01, "maximum": 1000, "default": 2}},
+            "inner_radius_mm": {"type": "number", "minimum": 0.01, "maximum": 1000, "default": 2},
+            "allow_edit": dict(ALLOW_EDIT)},
             ("document_path", "angle_deg", "suppress_features"), False),
         ("pro_assembly_visibility", "Hide or show exact top-level components for staged assembly renders. Native readback and rollback on failure; no rebuild or save. dry_run with [] inventories visibility.", {
-            "document_path": STRING, "dry_run": {"type": "boolean", "default": False},
+            "document_path": STRING, "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT),
             "components": {"type": "array", "maxItems": 128, "items": _schema({
                 "component": STRING, "visible": {"type": "boolean"}}, ("component", "visible"))}},
             ("document_path", "components"), False),
         ("pro_assembly_configure", "Select an existing native assembly configuration OR exact top-level component configurations. Preflight, native readback and rollback on failure; no save.", {
-            "document_path": STRING, "configuration": STRING,
+            "document_path": STRING, "configuration": STRING, "allow_edit": dict(ALLOW_EDIT),
             "components": {"type": "array", "minItems": 1, "maxItems": 128,
                 "items": _schema({"component": STRING, "configuration": STRING}, ("component", "configuration"))}}, ("document_path",), False),
         ("pro_assembly_clone", "Create an isolated native Pack and Go copy with its referenced CAD files in a new absolute directory. Refuses existing destinations. Does not activate the copy.", {
@@ -157,7 +170,7 @@ def pro_tools() -> list[types.Tool]:
             "prefix": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$", "default": "Animation_",
                 "description": "Unique filename prefix; avoid names of documents already open in SOLIDWORKS."}}, ("document_path", "output_directory"), False),
         ("pro_assembly_pose", "Apply absolute transforms to exact top-level assembly components in a batch. Native readback and rollback on failure; no rebuild or save. Mates can override transforms on a later rebuild. dry_run=true inventories poses.", {
-            "document_path": STRING, "dry_run": {"type": "boolean", "default": False},
+            "document_path": STRING, "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT),
             "transforms": {"type": "array", "maxItems": 128, "items": _schema({
                 "component": STRING,
                 "position_mm": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}},
@@ -234,14 +247,15 @@ class ProApplication:
         self.tool_profile = tool_profile
         self.backend = backend
         self.store = ArtifactStore(workspace)
-        self.registry = OperationRegistry()
+        self.registry = OperationRegistry(journal_path=self.store.root / "operations.jsonl")
         self.tools: list[types.Tool] = []
         self.schemas: dict[str, dict] = {}
         self._validators: dict[str, Draft202012Validator] = {}
         self._native_tool_count = 0
         self._pro_tool_count = 0
         self.engine = None
-        self.request_payloads: dict[str, str] = {}
+        # request key -> sha256 of its canonical payload, oldest first.
+        self.request_payloads: OrderedDict[str, str] = OrderedDict()
         self.summary_operations: set[str] = set()
         self.detail_artifacts: dict[str, tuple[str, str]] = {}
         self.operation_stages: dict[str, dict] = {}
@@ -254,7 +268,11 @@ class ProApplication:
             "pro_variant_study for isolated saved-part alternatives and pro_shot_pack for multi-format native renders. "
             "Poll pro_operation with wait_seconds=20; fetch one final image through pro_result. "
             "pro_repair plans first; apply only after a separate user instruction. "
-            "pro_tool_help exposes exact schemas for native steps in pro_run_plan. "
+            "pro_tool_help exposes exact schemas for native steps in pro_run_plan; call it without tool for the grouped catalogue. "
+            "PRO edit tools change only documents this server opened; pass allow_edit=true to adopt the active "
+            "document when its path equals document_path. "
+            "Failures carry code, message, hint, retryable and mutation_started; on NATIVE_WORKER_STALLED wait, "
+            "close any SOLIDWORKS dialog, then retry. "
             "A running operation must be polled, never retried.\n"
             + backend.instructions))
 
@@ -329,19 +347,68 @@ class ProApplication:
                 "Check Visualize availability. Render with pro_visualize_render; poll the operation and show "
                 "the actual output image. Report any unsupported operation or missing license accurately.")))])
 
+    def _worker_health(self) -> dict | None:
+        probe = getattr(self.backend, "worker_health", None)
+        if not callable(probe):
+            return None
+        try:
+            health = probe()
+        except Exception:
+            return None
+        return health if isinstance(health, dict) else None
+
+    def _stalled(self) -> dict | None:
+        """A NATIVE_WORKER_STALLED failure while the STA worker is stalled, else None."""
+        health = self._worker_health()
+        if health is None or health.get("state") != "stalled":
+            return None
+        return {"ok": False, "code": "NATIVE_WORKER_STALLED",
+                "error": "The SOLIDWORKS worker is stalled on an earlier call; no new CAD work was started.",
+                "worker": health, "retryable": True, "mutation_started": False}
+
     async def _locked(self, factory: Callable):
-        async with self.engine.execution_lock:
+        # Wait in slices so a worker that stalls while we queue stops the wait.
+        # One acquire task keeps this caller's place in the lock's FIFO queue.
+        lock = self.engine.execution_lock
+        stalled = self._stalled()
+        if stalled is not None:
+            return stalled
+        acquire = asyncio.ensure_future(lock.acquire())
+        acquired = False
+        try:
+            while True:
+                done, _ = await asyncio.wait({acquire}, timeout=LOCK_SLICE_SECONDS)
+                if done:
+                    acquired = acquire.result()
+                    break
+                stalled = self._stalled()
+                if stalled is not None:
+                    return stalled
+        finally:
+            if not acquired:
+                if not acquire.done():
+                    # A cancelled Lock.acquire never leaves the lock held.
+                    acquire.cancel()
+                elif not acquire.cancelled() and acquire.exception() is None:
+                    lock.release()
+        try:
             with CadLease():
                 return await factory()
+        finally:
+            lock.release()
 
     def _key(self, namespace: str, request_id: str, arguments: dict) -> str:
         key = namespace + ":" + request_id
         payload = json.dumps(arguments, sort_keys=True, allow_nan=False)
-        if key in self.request_payloads and self.request_payloads[key] != payload:
-            raise ValueError("request_id was already used with different arguments")
-        if key not in self.request_payloads and len(self.request_payloads) >= 256:
-            raise ValueError("Session request-id capacity reached; finish operations before restarting")
-        self.request_payloads[key] = payload
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        previous = self.request_payloads.get(key)
+        if previous is not None and previous != digest:
+            raise ValueError("OPERATION_KEY_CONFLICT: request_id was already used with different arguments")
+        if previous is None:
+            self.request_payloads[key] = digest
+            # Bounded FIFO; the registry journal still protects evicted keys.
+            while len(self.request_payloads) > REQUEST_KEY_LIMIT:
+                self.request_payloads.popitem(last=False)
         return key
 
     async def call(self, name: str, arguments: dict) -> types.CallToolResult:
@@ -353,7 +420,7 @@ class ProApplication:
             # instance validation: only schema compilation is cached.
             arguments = normalize_args(name, arguments)
             self._validators[name].validate(arguments)
-            data = await self._dispatch(name, arguments)
+            data = normalize_failure(await self._dispatch(name, arguments))
             operation_id = data.get("operation_id")
             if operation_id and (name in NEW_WORKFLOWS or self.tool_profile == "compact"):
                 self.summary_operations.add(operation_id)
@@ -380,8 +447,12 @@ class ProApplication:
             return self._result(data, include_images=include_images)
         except Exception as exc:
             message = exc.message if isinstance(exc, ValidationError) else str(exc)
-            return self._result({"ok": False, "error": message[:1200], "error_type": type(exc).__name__,
-                                 "code": getattr(exc, "code", "INVALID_ARGUMENT" if isinstance(exc, ValidationError) else "TOOL_ERROR")})
+            failure = {"ok": False, "error": message[:1200], "error_type": type(exc).__name__,
+                       "code": getattr(exc, "code", "INVALID_ARGUMENT" if isinstance(exc, ValidationError) else "TOOL_ERROR")}
+            if isinstance(exc, ValidationError):
+                failure["field"] = "".join("/" + str(part).replace("~", "~0").replace("/", "~1")
+                                           for part in exc.absolute_path)
+            return self._result(normalize_failure(failure))
 
     def _summary(self, data: dict) -> dict:
         from .results import summarize
@@ -431,6 +502,12 @@ class ProApplication:
                                     isError=data.get("ok") is False or data.get("isError") is True)
 
     async def _dispatch(self, name: str, args: dict) -> dict:
+        # Fail fast before an operation (and its request key) is recorded, so
+        # a retry after the stall clears can reuse the same request_id.
+        if name not in LOCK_FREE and not (name == "pro_run_plan" and args.get("dry_run", True)):
+            stalled = self._stalled()
+            if stalled is not None:
+                return stalled
         if not name.startswith("pro_"):
             return await self.registry.run(name, lambda: self._locked(lambda: self.backend.call(name, args)))
         if name == "pro_connection_doctor":
@@ -448,7 +525,11 @@ class ProApplication:
                 "tool_profile": self.tool_profile, "published_tool_count": len(self.tools),
                 "units": {"length": "mm", "angle": "degrees", "mass": "kg"}, "transport": "stdio",
                 "workspace": str(self.store.root), "visualize": "Official add-in API, SW2025+; grouping SW2026+",
-                "limits": ["Replay protection lasts one server process", "Plans are sequential, not atomic",
+                "operations_journal": str(self.registry.journal_path),
+                "worker": self._worker_health() or {"state": "unavailable"},
+                "error_envelope": list(ERROR_ENVELOPE),
+                "limits": ["Replay protection persists across restarts in the workspace journal operations.jsonl",
+                           "Plans are sequential, not atomic",
                            "PRO lock does not coordinate unrelated MCP servers", "STL units assumed mm"]}
         if name == "pro_operations":
             return {"ok": True, "operations": self.registry.list_recent()}
@@ -458,6 +539,12 @@ class ProApplication:
                 result["stage"] = self.operation_stages[args["operation_id"]]["value"]
             return result
         if name == "pro_tool_help":
+            if "tool" not in args:
+                from .native.catalogue import tool_groups
+                return {"ok": True, "groups": tool_groups(),
+                        "pro_tools": sorted(t for t in self.all_tools if t.startswith("pro_")),
+                        "compact_tools": sorted(COMPACT_TOOLS),
+                        "note": "Call pro_tool_help with tool for its exact schema; native tools run through pro_run_plan."}
             tool = self.all_tools.get(args["tool"])
             if tool is None:
                 raise ValueError("Unknown tool: " + args["tool"])
@@ -494,7 +581,12 @@ class ProApplication:
         if name == "pro_colorize":
             values = {"document_path": args["document_path"], "assignments": args["assignments"],
                       "dry_run": args.get("dry_run", False)}
-            key = self._key("colorize", args["request_id"], values)
+            # allow_edit=true is part of the request identity; the keyword reaches
+            # the backend only when the client gave it.
+            key = self._key("colorize", args["request_id"],
+                            {**values, "allow_edit": True} if args.get("allow_edit") is True else values)
+            if "allow_edit" in args:
+                values["allow_edit"] = args["allow_edit"]
             return await self.registry.run(name, lambda: self._locked(lambda: self.backend.colorize(**values)), key=key)
         if name == "pro_validate_design":
             return await self.registry.run(name, lambda: self._locked(lambda: self.backend.design_validate(
@@ -532,7 +624,10 @@ class ProApplication:
                           height=args.get("height", 2160 if values["quality"] == "4k" else 1080),
                           passes=args.get("passes", 200))
             values.update({key: args[key] for key in ("transforms", "assignments", "width", "height", "passes") if key in args})
-            key = self._key("render_job", args["request_id"], values)
+            key = self._key("render_job", args["request_id"],
+                            {**values, "allow_edit": True} if args.get("allow_edit") is True else values)
+            if "allow_edit" in args:
+                values["allow_edit"] = args["allow_edit"]
             stage = {"value": "queued"}
             async def render_job():
                 def progress(value):
@@ -557,6 +652,10 @@ class ProApplication:
                 return await self.engine.execute(args["steps"], request_id=args["request_id"], dry_run=True)
             key = self._key("plan", args["request_id"], args)
             async def plan():
+                # engine.execute queues on the execution lock itself: check first.
+                stalled = self._stalled()
+                if stalled is not None:
+                    return stalled
                 return await self.engine.execute(args["steps"], request_id=args["request_id"], dry_run=False)
             return await self.registry.run(name, plan, key=key)
         if name == "pro_inspect_stl":
@@ -622,9 +721,10 @@ class ProApplication:
             return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
                 "open_project", path=args["path"])))
         if name == "pro_visualize_appearances":
+            edit = {"allow_edit": args["allow_edit"]} if "allow_edit" in args else {}
             return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
                 "apply_appearances", document_path=args["document_path"], assignments=args["assignments"],
-                dry_run=args.get("dry_run", False))))
+                dry_run=args.get("dry_run", False), **edit)))
         if name == "pro_visualize_camera":
             return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
                 "configure_camera", **args)))
@@ -718,15 +818,24 @@ def doctor() -> dict:
         "workspace": str(default_workspace()), "note": "Dependency check only; use get_status and pro_visualize_status for live availability."}
 
 
-def main():
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="SolidWorks MCP PRO — Codex/Claude stdio server")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--doctor", action="store_true", help="print dependency report and exit without CAD")
+    parser.add_argument("--selftest", action="store_true",
+                        help="check this installation and exit 0/1; never launches SOLIDWORKS")
+    parser.add_argument("--offline", action="store_true",
+                        help="with --selftest: do not attach to a running SOLIDWORKS")
     parser.add_argument("--connection-doctor", action="store_true", help="print local identity/profile report without CAD; use pro_connection_doctor for the live catalogue")
     parser.add_argument("--workspace", type=Path, default=default_workspace())
     parser.add_argument("--tool-profile", choices=("compact", "full"), default="full",
                         help="compact exposes workflows and on-demand tool help; full preserves all tools")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.offline and not args.selftest:
+        parser.error("--offline is only valid with --selftest")
+    if args.selftest:
+        from . import selftest
+        raise SystemExit(selftest.selftest_main(["--offline"] if args.offline else []))
     if args.doctor:
         print(json.dumps(doctor(), indent=2))
     elif args.connection_doctor:
