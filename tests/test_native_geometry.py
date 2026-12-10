@@ -422,10 +422,55 @@ def test_symmetric_cut_uses_two_native_sides_and_half_depth(session):
     assert len(args) == 27 and args[0] is False and args[3:7] == (0, 0, .006, .006)
 
 
-def test_keep_inside_uses_native_reverse_contour_and_both_through_all_sides(session):
+THROUGH_ALL_TRAILING = (False, False, False, False, 0., 0., False, False, False, False,
+                        False, True, True, False, False, False, 0, 0., False, True)
+
+
+def test_keep_inside_uses_flipped_mid_plane_blind_cut_deeper_than_the_part(session, monkeypatch):
+    monkeypatch.setattr(g, "_part_bounds_mm", lambda session, model: ([0, 0, 0], [30, 40, 0]))
     g.cut_profile_through_plane(session, [[0, 0], [30, 0], [30, 20]], "front", keep_inside=True)
+    calls = [args for op, args in session.model.calls if op == "FeatureCut4"]
+    assert len(calls) == 1
+    args = calls[0]
+    assert len(args) == 27
+    assert args[:7] == (True, True, False, 6, 0, 0.11, 0.0)
+    assert args[7:] == THROUGH_ALL_TRAILING
+
+
+def test_keep_inside_reach_is_twice_the_bbox_diagonal_plus_margin():
+    assert g._keep_inside_reach_mm([0, 0, 0], [30, 40, 0]) == 110.0
+
+
+def test_plain_symmetric_through_all_cut_is_unchanged(session):
+    g.cut_profile_through_plane(session, [[0, 0], [30, 0], [30, 20]], "front")
     args = next(args for op, args in session.model.calls if op == "FeatureCut4")
-    assert args[:7] == (False, True, False, 1, 1, 0., 0.)
+    assert len(args) == 27
+    assert args[:7] == (False, False, False, 1, 1, 0.0, 0.0)
+    assert args[7:] == THROUGH_ALL_TRAILING
+
+
+def test_keep_inside_without_solid_geometry_never_cuts(session, monkeypatch):
+    def no_solid(session, model):
+        raise CadError("NO_SOLID_GEOMETRY", "No loaded solid bodies.")
+    monkeypatch.setattr(g, "_part_bounds_mm", no_solid)
+    with pytest.raises(CadError) as caught:
+        g.cut_profile_through_plane(session, [[0, 0], [30, 0], [30, 20]], "front", keep_inside=True)
+    assert caught.value.code == "NO_SOLID_GEOMETRY"
+    assert not any(op == "FeatureCut4" for op, _ in session.model.calls)
+
+
+def test_part_bounds_maps_design_validation_errors_to_cad_errors(monkeypatch):
+    from solidworks_mcp_pro import design_validation
+
+    def bounds(self):
+        raise design_validation.DesignValidationError("NO_SOLID_GEOMETRY", "No bodies.")
+    monkeypatch.setattr(design_validation._Reader, "bounds", bounds)
+    with pytest.raises(CadError) as caught:
+        g._part_bounds_mm(None, object())
+    assert caught.value.code == "NO_SOLID_GEOMETRY"
+    monkeypatch.setattr(design_validation._Reader, "bounds",
+                        lambda self: {"min_mm": [1, 2, 3], "max_mm": [4, 5, 6], "size_mm": [3, 3, 3]})
+    assert g._part_bounds_mm(None, object()) == ([1, 2, 3], [4, 5, 6])
 
 
 def test_invalid_keep_inside_depth_fails_before_sketch(session):

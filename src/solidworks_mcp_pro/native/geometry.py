@@ -9,7 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import math
 
-from . import binding
+from . import binding, preference_guard
 from .errors import CadError
 
 
@@ -348,6 +348,21 @@ def _finish_feature(session, feature, name=None, **extra):
     return session.feature_result(feature, name=name, **extra)
 
 
+def _keep_inside_reach_mm(min_mm, max_mm):
+    """Mid-plane blind depth that reaches past the part from any sketch plane."""
+    return 2 * math.dist(min_mm, max_mm) + 10
+
+
+def _part_bounds_mm(session, model):
+    from ..design_validation import DesignValidationError, _Reader
+
+    try:
+        value = _Reader(model).bounds()
+    except DesignValidationError as exc:
+        raise CadError(exc.code, str(exc)) from exc
+    return value["min_mm"], value["max_mm"]
+
+
 def _extrude(session, sketch_feature, depth_mm, name="Extrude", *, reverse=False,
              draft_deg=0, merge=True, cut=False, symmetric=False, keep_inside=False, up_to=None):
     model = session._require_part()
@@ -363,6 +378,13 @@ def _extrude(session, sketch_feature, depth_mm, name="Extrude", *, reverse=False
     depth = 0. if depth_mm is None else number(depth_mm, "depth_mm", positive=True)/1000
     if symmetric and depth:
         depth /= 2
+    keep_inside = cut and bool(keep_inside)
+    if keep_inside and (depth_mm is not None or up_to is not None):
+        raise CadError("INVALID_ARGUMENT", "keep_inside is supported only with a through-all cut.")
+    if keep_inside:
+        # SOLIDWORKS 2027 refuses a flipped through-all cut, so keep_inside is a
+        # flipped single-direction mid-plane blind cut deeper than the part.
+        reach = _keep_inside_reach_mm(*_part_bounds_mm(session, model))/1000
     model.ClearSelection2(True)
     _select(session, sketch_feature)
     end = 1 if cut and depth_mm is None else 0
@@ -370,9 +392,13 @@ def _extrude(session, sketch_feature, depth_mm, name="Extrude", *, reverse=False
         _select(session, session.resolve_face(up_to), append=True, mark=1)
         end = 4
     if cut:
-        created = _fm(model).FeatureCut4(not symmetric, bool(keep_inside), reverse, end, end,
-            depth, depth, False, False, False, False, 0., 0., False, False, False, False,
-            False, True, True, False, False, False, 0, 0., False, True)
+        trailing = (False, False, False, False, 0., 0., False, False, False, False,
+                    False, True, True, False, False, False, 0, 0., False, True)
+        if keep_inside:
+            leading = (True, True, reverse, 6, 0, reach, 0.)
+        else:
+            leading = (not symmetric, False, reverse, end, end, depth, depth)
+        created = _fm(model).FeatureCut4(*leading, *trailing)
     else:
         created = _fm(model).FeatureExtrusion3(not symmetric, False, reverse, end, end, depth, depth,
             bool(draft), False, draft < 0, False, abs(math.radians(draft)), 0., False, False,
@@ -415,13 +441,26 @@ def add_extruded_profile_on_plane(session, points_mm, plane, depth_mm, reverse=F
                            draft_deg=draft_deg, merge=merge, corner_radii_mm=corner_radii_mm)
 
 
+def _preference_marker(action, *args):
+    # The marker is a crash safeguard only; an unwritable state folder must not
+    # block dimensioning or turn a verified restore into a failure.
+    try:
+        action(*args)
+    except OSError:
+        pass
+
+
 @contextmanager
 def _dimension_input(session):
     app = session._ensure()
     previous = bool(app.GetUserPreferenceToggle(10))  # swInputDimValOnCreate
     if previous:
+        # The toggle persists in the registry: record it first so a session
+        # started after a crash can switch the dialog back on.
+        _preference_marker(preference_guard.mark, 10, True)
         app.SetUserPreferenceToggle(10, False)
         if bool(app.GetUserPreferenceToggle(10)):
+            _preference_marker(preference_guard.clear, 10)
             raise CadError("DIMENSION_PROMPT_CONTROL_FAILED", "Cannot temporarily disable the dimension-value dialog.")
     try:
         yield
@@ -431,6 +470,7 @@ def _dimension_input(session):
             if not bool(app.GetUserPreferenceToggle(10)):
                 raise CadError("DIMENSION_PROMPT_RESTORE_FAILED", "The dimension input preference could not be restored.",
                                outcome_may_be_indeterminate=True)
+            _preference_marker(preference_guard.clear, 10)
 
 
 def _named_dimension(session, model, entity, value_mm, position, name):

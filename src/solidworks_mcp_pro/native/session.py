@@ -11,7 +11,7 @@ import traceback
 from types import MethodType
 from uuid import uuid4
 
-from . import binding, ENGINE_ID
+from . import binding, preference_guard, ENGINE_ID
 from .catalogue import DOCUMENT_OPERATIONS, OFFLINE, READ_ONLY, contracts, handler
 from .errors import CadError
 
@@ -65,6 +65,10 @@ class NativeSession:
         self._topology_cache = {}
         self.selection_tolerance_mm = 0.05
         self.last_receipt = None
+        # Preferences a crashed session left changed are restored once per
+        # attached application; a failure is reported, never fatal.
+        self._preferences_checked = False
+        self.preference_restore_error = None
 
     @property
     def _mod(self):
@@ -105,6 +109,7 @@ class NativeSession:
                 if code not in (-2147417848, -2147220995, -2147023174):
                     raise
                 self._sw, self._model = None, None
+                self._preferences_checked = False
                 self._documents_rights.clear()
                 self._topology_cache.clear()
         self.attach()
@@ -115,6 +120,13 @@ class NativeSession:
             self.attach()
         if self._sw is None:
             raise CadError("NOT_CONNECTED", "Start SOLIDWORKS, then call get_status to attach to it.")
+        if not self._preferences_checked:
+            self._preferences_checked = True
+            try:
+                preference_guard.restore_pending(self._sw)
+                self.preference_restore_error = None
+            except Exception as exc:
+                self.preference_restore_error = str(exc)
         return self._sw
 
     def _open_documents(self):
@@ -618,3 +630,4 @@ class NativeSession:
         self._topology_cache.clear()
         self._documents_rights.clear()
         self._model, self._sw = None, None
+        self._preferences_checked = False
