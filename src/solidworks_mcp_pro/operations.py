@@ -23,6 +23,8 @@ import time
 from typing import Awaitable, Callable
 from uuid import uuid4
 
+from .envelope import PRE_MUTATION
+
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
 _CODE_PREFIX = re.compile(r"([A-Z][A-Z0-9_]{2,63}): ")
 _FINAL_STATUSES = frozenset({"completed", "failed", "indeterminate"})
@@ -78,6 +80,17 @@ def _failure_from_exception(exc: Exception) -> dict:
     return _error(code, message[:500], status="failed", **extra)
 
 
+def _refused_unchanged(result: dict) -> bool:
+    """A refusal that started no change, so a corrected retry may reuse its key."""
+    if result.get("ok") is not False or result.get("mutation_started") is not False:
+        return False
+    code = result.get("code")
+    error = result.get("error")
+    if not isinstance(code, str) and isinstance(error, dict):
+        code = error.get("code")
+    return code in PRE_MUTATION
+
+
 @dataclass
 class _Operation:
     operation_id: str
@@ -112,6 +125,11 @@ class OperationRegistry:
     mutation: replaying it returns OPERATION_RESULT_EXPIRED, polling its id
     returns OPERATION_EXPIRED. Tombstones are bounded by max_tombstones.
 
+    A failure that says it started no change (mutation_started false) with a
+    pre-mutation code, such as NATIVE_WORKER_STALLED or DOCUMENT_NOT_AUTHORIZED,
+    releases its key: the result stays readable by operation id and carries
+    request_key_released, and the same key may start the corrected call.
+
     The same key and name reuses its task/result. The caller must separately
     validate that a reused key refers to the same payload (WorkflowEngine does
     this for plans). With journal_path, key protection and last-known status
@@ -142,6 +160,17 @@ class OperationRegistry:
         self._journal_records: dict[str, dict] = {}
         self._journal_lines = 0
         self._load_journal()
+
+    def holds_key(self, key: str) -> bool:
+        """Whether key still guards an operation or its tombstone against a second run."""
+        return key in self._keys or key in self._tombstone_keys
+
+    def _release_key(self, operation: _Operation) -> None:
+        if self._keys.get(operation.key) == operation.operation_id:
+            del self._keys[operation.key]
+        # The finished journal record then carries no key, so a restart keeps it free.
+        operation.key = None
+        operation.result["request_key_released"] = True
 
     # -- tombstones -------------------------------------------------------
 
@@ -333,6 +362,9 @@ class OperationRegistry:
         finally:
             operation.finished_at = _now()
             operation.duration_ms = round((time.monotonic() - operation.started_monotonic) * 1000, 3)
+            if (operation.key is not None and operation.status == "failed"
+                    and isinstance(operation.result, dict) and _refused_unchanged(operation.result)):
+                self._release_key(operation)
             self._journal("finished", operation)
         return self._result(operation)
 

@@ -27,13 +27,13 @@ Without `--offline` the self-test also looks for an already running SOLIDWORKS i
 
 **Meaning:** The call would change an existing document that this server did not open with edit rights. Since 0.8.0 this also covers `close_part(save=True)`, saving onto a document's own file, and lasting PRO edits (colorize, repair apply, Visualize appearances/scene/named camera, assembly pose/visibility/configure, sheet bend). Nothing was changed.
 
-**What to do:** Open the document through this server with `open_part`/`open_assembly`/`activate_document` and `allow_edit=true`, or pass `allow_edit=true` on the PRO edit call. `allow_edit` adopts the active document only when its path equals `document_path`; if another document is active, activate the intended one first. Read-only or view-only documents stay refused: save to a new path instead.
+**What to do:** Open the document through this server with `open_part`/`open_assembly`/`activate_document` and `allow_edit=true`, or pass `allow_edit=true` on the PRO edit call. `allow_edit` adopts the active document only when its path equals `document_path`; if another document is active, activate the intended one first (a path that does not match gives `DOCUMENT_MISMATCH`). The refusal changed nothing and carries `request_key_released: true`, so the corrected call may reuse the same `request_id` or repair `plan_id`. Read-only or view-only documents are refused with `DOCUMENT_READ_ONLY`: save to a new path instead.
 
 ### NATIVE_WORKER_STALLED
 
 **Meaning:** A COM call has been running past its budget (300 s by default; long Visualize work announces 6 h), usually because SOLIDWORKS shows a modal dialog or is busy. This call was not started (`retryable: true`, `mutation_started: false`). The running call is never interrupted. The result may list the titles of visible SOLIDWORKS dialog windows and the label and age of the stuck call.
 
-**What to do:** Look at SOLIDWORKS and answer or close the dialog. Then poll the original operation with `pro_operation` and retry this call once the worker recovers. Do not resubmit the stalled work itself. To change the budget, set `SOLIDWORKS_MCP_PRO_STALL_SECONDS` before starting the server. If SOLIDWORKS never responds, save your work if possible and restart SOLIDWORKS and the server.
+**What to do:** Look at SOLIDWORKS and answer or close the dialog. Then poll the original operation with `pro_operation` and retry this call once the worker recovers. A refused call with a `request_id` or repair `plan_id` carries `request_key_released: true`, so the retry may reuse the same key. Do not resubmit the stalled work itself. To change the budget, set `SOLIDWORKS_MCP_PRO_STALL_SECONDS` before starting the server. If SOLIDWORKS never responds, save your work if possible and restart SOLIDWORKS and the server.
 
 ### RELATIVE_PATH
 

@@ -215,7 +215,7 @@ Concise responses retain counts, failures, cleanup and report links. Full eviden
 
 ## Verification
 
-**0.8.0: 1,990 local Windows tests passed**, alongside Ruff. These are offline unit tests with fakes; 0.8.0 has had no live SOLIDWORKS acceptance run. The GitHub matrix covers Windows/Linux with Python 3.11–3.13, plus a Windows wheel build that runs `twine check` and the installed `--selftest --offline`; Windows COM contracts are skipped on Linux.
+**0.8.0: 2,003 local Windows tests passed**, alongside Ruff. These are offline unit tests with fakes; 0.8.0 has had no live SOLIDWORKS acceptance run. The GitHub matrix covers Windows/Linux with Python 3.11–3.13, plus a Windows wheel build that runs `twine check` and the installed `--selftest --offline`; Windows COM contracts are skipped on Linux.
 
 **v0.7.0 live evidence:** all 88 distinct CAD tools had passing native fixtures, combining the full catalogue run and a disclosed focused UI-restoration retest, with the independent engine tested with the external CAD MCP package uninstalled. [Exact coverage and evidence](docs/validation-v0.7.0.md).
 

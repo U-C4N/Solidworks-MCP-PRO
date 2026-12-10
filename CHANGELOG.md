@@ -15,7 +15,11 @@ belongs to 0.7.0.
   filter retries busy-server rejections for up to 30 s.
 - R3 Operation registry: finished operations become bounded tombstones persisted in
   `operations.jsonl`; replaying an evicted key returns `OPERATION_RESULT_EXPIRED`
-  and never re-runs CAD, and codes such as `OUTPUT_EXISTS` survive.
+  and never re-runs CAD, and codes such as `OUTPUT_EXISTS` survive. A keyed call
+  refused before any change (`mutation_started: false` with a pre-mutation code
+  such as `NATIVE_WORKER_STALLED` or `DOCUMENT_NOT_AUTHORIZED`) releases its key
+  (`request_key_released: true`), so the corrected retry runs instead of replaying
+  the refusal.
 - R4 One error envelope: every failure carries `code`, `message`, `hint`,
   `retryable`, `mutation_started`, and `field` for schema violations.
 - R5 Paths: `~` and `%NAME%` are expanded, and relative output/open paths fail with

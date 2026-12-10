@@ -526,3 +526,103 @@ def test_cancelled_drain_does_not_cancel_operation_tasks():
         assert calls == ["finished"]
 
     run(scenario())
+
+
+RELEASED_REFUSALS = [
+    {"ok": False, "code": "NATIVE_WORKER_STALLED", "error": "stalled", "mutation_started": False},
+    {"ok": False, "code": "DOCUMENT_NOT_AUTHORIZED", "error": "no rights", "mutation_started": False},
+    {"ok": False, "status": "rejected", "mutation_started": False,
+     "error": {"code": "DOCUMENT_MISMATCH", "message": "other document"}},
+]
+
+
+@pytest.mark.parametrize("refusal", RELEASED_REFUSALS)
+def test_refusal_that_changed_nothing_releases_its_key(tmp_path, refusal):
+    journal = tmp_path / "ops.jsonl"
+
+    async def first_process():
+        calls = []
+
+        async def refused():
+            calls.append("refused")
+            return dict(refusal)
+
+        async def accepted():
+            calls.append("accepted")
+            return {"ok": True}
+
+        registry = OperationRegistry(journal_path=journal)
+        first = await registry.run("cad", refused, key="k")
+        assert first["ok"] is False and first["request_key_released"] is True
+        assert "replayed" not in first and not registry.holds_key("k")
+        # The refused operation stays readable by its id.
+        assert (await registry.poll(first["operation_id"]))["request_key_released"] is True
+        second = await registry.run("cad", accepted, key="k")
+        assert second["ok"] is True and "replayed" not in second
+        assert calls == ["refused", "accepted"] and registry.holds_key("k")
+        return second
+
+    second = run(first_process())
+
+    async def second_process():
+        registry = OperationRegistry(journal_path=journal)
+        replay = await registry.run("cad", good, key="k")
+        assert replay["error"]["code"] == "OPERATION_RESULT_EXPIRED"
+        assert replay["operation_id"] == second["operation_id"]
+
+    run(second_process())
+
+
+def test_released_key_stays_free_after_restart(tmp_path):
+    journal = tmp_path / "ops.jsonl"
+
+    async def first_process():
+        async def refused():
+            return {"ok": False, "code": "NATIVE_WORKER_STALLED", "error": "stalled", "mutation_started": False}
+
+        registry = OperationRegistry(journal_path=journal)
+        assert (await registry.run("cad", refused, key="k"))["request_key_released"] is True
+
+    run(first_process())
+
+    async def second_process():
+        registry = OperationRegistry(journal_path=journal)
+        assert not registry.holds_key("k")
+        result = await registry.run("cad", good, key="k")
+        assert result["ok"] is True and "replayed" not in result
+
+    run(second_process())
+
+
+@pytest.mark.parametrize("failure", [
+    {"ok": False, "code": "DOCUMENT_NOT_AUTHORIZED", "error": "x", "mutation_started": True},
+    {"ok": False, "code": "DOCUMENT_NOT_AUTHORIZED", "error": "x"},
+    {"ok": False, "code": "CAD_POSTCONDITION_FAILED", "error": "x", "mutation_started": False},
+    {"ok": False, "status": "indeterminate", "code": "NATIVE_WORKER_STALLED", "mutation_started": False},
+])
+def test_failure_that_may_have_changed_cad_keeps_its_key(failure):
+    async def scenario():
+        calls = []
+
+        async def factory():
+            calls.append(1)
+            return dict(failure)
+
+        registry = OperationRegistry()
+        first = await registry.run("cad", factory, key="k")
+        assert "request_key_released" not in first and registry.holds_key("k")
+        assert (await registry.run("cad", factory, key="k"))["replayed"] is True
+        assert len(calls) == 1
+
+    run(scenario())
+
+
+def test_unkeyed_refusal_is_not_marked_released():
+    async def scenario():
+        async def refused():
+            return {"ok": False, "code": "NATIVE_WORKER_STALLED", "error": "stalled", "mutation_started": False}
+
+        result = await OperationRegistry().run("cad", refused)
+        assert "request_key_released" not in result
+
+    run(scenario())

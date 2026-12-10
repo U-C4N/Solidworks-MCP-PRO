@@ -403,7 +403,12 @@ class ProApplication:
         digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
         previous = self.request_payloads.get(key)
         if previous is not None and previous != digest:
-            raise ValueError("OPERATION_KEY_CONFLICT: request_id was already used with different arguments")
+            if self.registry.holds_key(key):
+                raise ValueError("OPERATION_KEY_CONFLICT: request_id was already used with different arguments")
+            # The earlier call never claimed the key (refused before any change,
+            # or never started), so the corrected arguments take it over.
+            del self.request_payloads[key]
+            previous = None
         if previous is None:
             self.request_payloads[key] = digest
             # Bounded FIFO; the registry journal still protects evicted keys.

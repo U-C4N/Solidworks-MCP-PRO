@@ -237,3 +237,93 @@ def test_main_selftest_flags(monkeypatch, argv, expected):
 def test_instructions_mention_allow_edit(tmp_path):
     app = ProApplication(FakeBackend(), tmp_path / "workspace")
     assert "allow_edit" in app.server.instructions
+
+
+class RefusingBackend(StallBackend):
+    """Refuses lasting edits until allow_edit=true, as _authorize does."""
+
+    REFUSAL = {"ok": False, "code": "DOCUMENT_NOT_AUTHORIZED", "error": "no rights", "mutation_started": False}
+
+    async def health(self, operation, **kwargs):
+        if operation == "apply" and kwargs.get("allow_edit") is not True:
+            self.health_calls.append((operation, dict(kwargs)))
+            return dict(self.REFUSAL)
+        return await super().health(operation, **kwargs)
+
+    async def colorize(self, **kwargs):
+        if kwargs.get("dry_run") is not True and kwargs.get("allow_edit") is not True:
+            self.color_calls.append(dict(kwargs))
+            return dict(self.REFUSAL)
+        return await super().colorize(**kwargs)
+
+
+async def test_refused_repair_apply_can_be_retried_with_allow_edit(tmp_path, monkeypatch):
+    backend = RefusingBackend()
+    app = await make_app(tmp_path, monkeypatch, backend)
+    refused = await app.call("pro_repair", {"action": "apply", "plan_id": "rp_test"})
+    assert refused.structuredContent["code"] == "DOCUMENT_NOT_AUTHORIZED"
+    assert refused.structuredContent["request_key_released"] is True
+    applied = await app.call("pro_repair", {"action": "apply", "plan_id": "rp_test", "allow_edit": True})
+    assert not applied.isError and not applied.structuredContent.get("replayed")
+    assert [call[1].get("allow_edit") for call in backend.health_calls] == [None, True]
+    again = await app.call("pro_repair", {"action": "apply", "plan_id": "rp_test", "allow_edit": True})
+    assert again.structuredContent["replayed"] is True and len(backend.health_calls) == 2
+
+
+async def test_refused_colorize_can_reuse_its_request_id_with_allow_edit(tmp_path, monkeypatch):
+    backend = RefusingBackend()
+    app = await make_app(tmp_path, monkeypatch, backend)
+    args = {"document_path": "C:/m.sldprt", "assignments": [{"color_rgb": [1, 2, 3]}], "request_id": "c1"}
+    refused = await app.call("pro_colorize", args)
+    assert refused.structuredContent["code"] == "DOCUMENT_NOT_AUTHORIZED"
+    adopted = await app.call("pro_colorize", {**args, "allow_edit": True})
+    assert not adopted.isError and backend.color_calls[-1]["allow_edit"] is True
+    # Once the key belongs to work that ran, other arguments still conflict.
+    conflict = await app.call("pro_colorize", {**args, "assignments": [{"color_rgb": [9, 9, 9]}]})
+    assert conflict.structuredContent["code"] == "OPERATION_KEY_CONFLICT"
+
+
+async def test_keyed_call_stalled_while_queued_can_reuse_its_request_id(tmp_path, monkeypatch):
+    backend = StallBackend("busy")
+    app = await make_app(tmp_path, monkeypatch, backend)
+    args = {"document_path": "C:/m.sldprt", "assignments": [{"color_rgb": [1, 2, 3]}], "request_id": "q1"}
+    lock = app.engine.execution_lock
+    await lock.acquire()
+    try:
+        async def flip():
+            await asyncio.sleep(0.2)
+            backend.state = "stalled"
+        flipper = asyncio.create_task(flip())
+        stalled = await asyncio.wait_for(app.call("pro_colorize", args), timeout=3)
+        await flipper
+    finally:
+        lock.release()
+    assert stalled.structuredContent["code"] == "NATIVE_WORKER_STALLED"
+    assert stalled.structuredContent["request_key_released"] is True and backend.color_calls == []
+    backend.state = "idle"
+    retried = await asyncio.wait_for(app.call("pro_colorize", args), timeout=3)
+    assert not retried.isError and not retried.structuredContent.get("replayed")
+    assert len(backend.color_calls) == 1
+
+
+async def test_plan_stalled_after_dispatch_can_reuse_its_request_id(tmp_path, monkeypatch):
+    backend = StallBackend("idle")
+    app = await make_app(tmp_path, monkeypatch, backend)
+    checks = []
+    original = app._stalled
+
+    def stalled_once_inside_plan():
+        checks.append(1)
+        # The first check is _dispatch's; the second is the one inside plan().
+        if len(checks) == 2:
+            return {"ok": False, "code": "NATIVE_WORKER_STALLED", "error": "stalled",
+                    "worker": {"state": "stalled"}, "retryable": True, "mutation_started": False}
+        return original()
+
+    monkeypatch.setattr(app, "_stalled", stalled_once_inside_plan)
+    args = {"request_id": "p9", "dry_run": False, "steps": [{"tool": "new_part", "arguments": {}}]}
+    first = await app.call("pro_run_plan", args)
+    assert first.structuredContent["code"] == "NATIVE_WORKER_STALLED" and backend.calls == []
+    second = await app.call("pro_run_plan", args)
+    assert not second.isError and not second.structuredContent.get("replayed")
+    assert backend.calls == [("new_part", {})]
