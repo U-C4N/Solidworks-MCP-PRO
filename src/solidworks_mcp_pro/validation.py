@@ -10,9 +10,14 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 
 
 FILE_WRITE_TOOLS = frozenset({"save_part", "save_assembly", "export", "screenshot", "make_drawing"})
+FILE_OPEN_TOOLS = frozenset({"open_part", "open_assembly"})
+ABSOLUTE_PATH_TOOLS = FILE_WRITE_TOOLS | FILE_OPEN_TOOLS
+RELATIVE_PATH_ERROR = "RELATIVE_PATH: give an absolute path, or start it with ~ or %USERPROFILE%."
+_PERCENT_VARIABLE = re.compile(r"%([^%\x00]+)%")
 MAX_ARGUMENT_BYTES = 2 * 1024 * 1024
 NUMBER = {"type": "number"}
 POSITIVE = {"type": "number", "exclusiveMinimum": 0}
@@ -163,6 +168,15 @@ def _json_copy(value, *, max_bytes: int | None = MAX_ARGUMENT_BYTES):
     return json.loads(text)
 
 
+def expand_path(path: str) -> str:
+    """Expand defined %NAME% variables (any platform) and a leading ~; `$` stays literal."""
+    def substitute(match: re.Match) -> str:
+        value = os.environ.get(match.group(1))
+        return match.group(0) if value is None else value
+
+    return os.path.expanduser(_PERCENT_VARIABLE.sub(substitute, path))
+
+
 def normalize_args(name: str, arguments: dict) -> dict:
     """Detach inputs, reject nonfinite numeric values, check documented relationships.
 
@@ -172,10 +186,20 @@ def normalize_args(name: str, arguments: dict) -> dict:
     args = _json_copy(arguments)
     if type(args) is not dict:
         raise ValueError("arguments must be a JSON object")
-    if name in FILE_WRITE_TOOLS and "path" in args:
+    document_path = args.get("document_path")
+    if type(document_path) is str and "\x00" not in document_path:
+        # Relative values stay for the tool to judge; an expanded absolute
+        # value is normalised so `~/a` and `%USERPROFILE%\\a` compare equal.
+        expanded = expand_path(document_path)
+        if expanded != document_path and os.path.isabs(expanded):
+            args["document_path"] = os.path.abspath(expanded)
+    if name in ABSOLUTE_PATH_TOOLS and "path" in args:
         path = args["path"]
         if type(path) is not str or not path or "\x00" in path:
             raise ValueError("path must be a nonempty file path without NUL characters")
+        path = expand_path(path)
+        if not os.path.isabs(path):
+            raise ValueError(RELATIVE_PATH_ERROR)
         suffix = {"save_part": ".sldprt", "save_assembly": ".sldasm"}.get(name)
         if suffix and not path.lower().endswith(suffix):
             path += suffix
