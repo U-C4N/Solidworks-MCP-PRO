@@ -202,6 +202,15 @@ async def test_project_failure_preserves_native_evidence(application):
     assert completed.structuredContent["owned_log"] == "renderer.stderr.log"
 
 
+def authorized(model):
+    return {"editable": True, "opened": False}
+
+
+def authorized_app():
+    """An application whose active document already carries edit rights."""
+    return SimpleNamespace(ActiveDoc=object())
+
+
 class Worker:
     def __init__(self):
         self.inside = False
@@ -229,7 +238,7 @@ BACKEND_ROUTES = [
 
 @pytest.mark.parametrize("kind,operation,module,method,arguments", BACKEND_ROUTES)
 async def test_native_routes_stay_inside_existing_worker(monkeypatch, kind, operation, module, method, arguments):
-    worker, app, calls = Worker(), object(), []
+    worker, app, calls = Worker(), authorized_app(), []
 
     def ensure():
         assert worker.inside
@@ -254,9 +263,11 @@ async def test_native_routes_stay_inside_existing_worker(monkeypatch, kind, oper
     monkeypatch.setattr(module, method, target)
     backend = NativeBackend.__new__(NativeBackend)
     backend.upstream = SimpleNamespace(_worker=worker, _session=SimpleNamespace(_ensure=ensure, _require_model=require_model,
-                                                                               _command_in_progress=busy))
+                                                                               _command_in_progress=busy,
+                                                                               rights=authorized))
     assert (await getattr(backend, kind)(operation, **arguments))["ok"]
-    assert calls == ["ensure", *([] if operation == "render_project" else ["model"]),
+    # A saved Visualize project renders offline: no SOLIDWORKS attach at all.
+    assert calls == [*([] if operation == "render_project" else ["ensure", "model"]),
                      *([("busy", True)] if operation in {"bend", "pose", "visibility"} else []), "bridge",
                      *([("busy", False)] if operation in {"bend", "pose", "visibility"} else [])]
 
@@ -295,8 +306,8 @@ async def test_animation_restores_exact_prior_busy_mode(monkeypatch, operation, 
     monkeypatch.setattr(module, method, native)
     backend = NativeBackend.__new__(NativeBackend)
     backend.upstream = SimpleNamespace(_worker=worker, _session=SimpleNamespace(
-        _ensure=lambda: object(), _require_model=lambda: None,
-        _command_in_progress=busy))
+        _ensure=authorized_app, _require_model=lambda: None,
+        _command_in_progress=busy, rights=authorized))
     if outcome == "exception":
         with pytest.raises(RuntimeError, match="Native animation failure"):
             await backend.animation(operation, **arguments)

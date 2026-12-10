@@ -3,11 +3,60 @@ from __future__ import annotations
 
 import json
 import asyncio
+import os
 from typing import Any
 
 from mcp import types
 
+from .native.errors import CadError
+from .native.worker import annotate_current
 from .validation import guard_native_write, normalize_args, validate_result
+
+# A Visualize render or project export can legitimately hold the STA for hours.
+VISUALIZE_BUDGET_S = 21600
+VARIANT_STUDY_BUDGET_S = 7200
+_LONG_VISUALIZE = frozenset({"render", "render_project", "export_project"})
+_GATED_VISUALIZE = frozenset({"apply_appearances", "apply_scene", "named_camera"})
+_GATED_ANIMATION = frozenset({"pose", "visibility", "bend", "configure"})
+
+
+def _normalized(path) -> str | None:
+    if not isinstance(path, (str, os.PathLike)):
+        return None
+    text = os.fspath(path)
+    if not isinstance(text, str) or not text or "\x00" in text:
+        return None
+    return os.path.normcase(os.path.abspath(text))
+
+
+def _authorize(session, app, document_path, allow_edit) -> dict | None:
+    """Refuse a lasting edit of the active document unless it carries edit rights.
+
+    allow_edit adopts the active document only when its saved path equals
+    document_path. Returns a failure result instead of raising; None allows the call.
+    """
+    model = getattr(app, "ActiveDoc", None)
+    if model is None:
+        return CadError("NO_ACTIVE_DOCUMENT", "An active part or assembly is required.",
+                        mutation_started=False).result()
+    if allow_edit is True:
+        try:
+            active_path = model.GetPathName()
+        except Exception:
+            active_path = None
+        expected, actual = _normalized(document_path), _normalized(active_path)
+        if expected is None or actual is None or expected != actual:
+            return CadError("DOCUMENT_MISMATCH",
+                            "allow_edit adopts only the active document whose path equals document_path.",
+                            mutation_started=False, document_path=None if document_path is None else str(document_path),
+                            active_document_path=active_path if isinstance(active_path, str) else None).result()
+        session.remember(model, editable=True)
+        return None
+    if session.rights(model)["editable"]:
+        return None
+    return CadError("DOCUMENT_NOT_AUTHORIZED",
+                    "This edit changes an existing document; pass allow_edit=true for the exact active document "
+                    "or open it with allow_edit=true.", mutation_started=False).result()
 
 
 class NativeBackend:
@@ -39,6 +88,7 @@ class NativeBackend:
         if worker is not None and name in {"get_status", "get_mass_properties"}:
             def read():
                 session = self.runtime._session
+                annotate_current(label=name)
                 try:
                     session._reattach_if_gone()
                     method = getattr(session, name)
@@ -74,7 +124,7 @@ class NativeBackend:
                     return validate_result(value)
         raise RuntimeError("Unexpected native runtime response; refusing to report success")
 
-    async def visualize(self, operation: str, **kwargs) -> dict:
+    async def visualize(self, operation: str, *, allow_edit: bool = False, **kwargs) -> dict:
         from . import visualize_bridge
         worker = getattr(self.runtime, "_worker", None)
         if worker is None:
@@ -82,19 +132,28 @@ class NativeBackend:
 
         def run():
             session = self.runtime._session
-            app = session._ensure()
+            annotate_current(label=f"visualize.{operation}",
+                             budget_s=VISUALIZE_BUDGET_S if operation in _LONG_VISUALIZE else None)
             values = dict(kwargs)
             exact_active = values.pop("_exact_active", False)
+            if operation == "render_project":
+                # A saved .svpj renders offline; it needs no SOLIDWORKS connection.
+                from . import project_render_bridge
+                return project_render_bridge.render(**values)
+            app = session._ensure()
             exact_bridge = exact_active and operation in {"apply_appearances", "apply_scene", "configure_camera", "named_camera"}
             exact_document = operation in {"render", "export_project"} and "document_path" in values
             if exact_document:
                 from .render_state_bridge import _model
                 _model(app, values.pop("document_path"))
-            if operation not in ("status", "enable", "open_project", "render_project") and not exact_bridge and not exact_document:
+            if operation not in ("status", "enable", "open_project") and not exact_bridge and not exact_document:
                 session._require_model()
-            if operation == "render_project":
-                from . import project_render_bridge
-                return project_render_bridge.render(**values)
+            lasting = operation in _GATED_VISUALIZE and values.get("dry_run") is not True and not (
+                operation == "named_camera" and values.get("action", "inspect") == "inspect")
+            if lasting:
+                refused = _authorize(session, app, values.get("document_path"), allow_edit)
+                if refused is not None:
+                    return refused
             if operation == "apply_appearances":
                 from . import appearance_bridge
                 return appearance_bridge.apply(app, **values)
@@ -141,10 +200,30 @@ class NativeBackend:
             raise asyncio.CancelledError()
         return result
 
-    async def health(self, operation: str, **kwargs) -> dict:
+    def _plan_document(self, plan_id):
+        plans = getattr(getattr(self, "repair_plans", None), "_plans", None)
+        record = plans.get(plan_id) if isinstance(plans, dict) and isinstance(plan_id, str) else None
+        plan = record.get("plan") if isinstance(record, dict) else None
+        return plan.get("document_path") if isinstance(plan, dict) else None
+
+    async def health(self, operation: str, *, allow_edit: bool = False, **kwargs) -> dict:
         def run():
             from .diagnostics import diagnose
             session = self.runtime._session
+            annotate_current(label=f"health.{operation}")
+            if operation == "apply":
+                requested = kwargs.pop("document_path", None)
+                stored = self._plan_document(kwargs.get("plan_id"))
+                if requested is not None and stored is not None and _normalized(requested) != _normalized(stored):
+                    return CadError("DOCUMENT_MISMATCH", "document_path differs from the repair plan's document.",
+                                    mutation_started=False, document_path=str(requested),
+                                    plan_document_path=str(stored)).result()
+                document_path = stored if stored is not None else requested
+                # An unknown plan is rejected by RepairPlans.apply before any change.
+                if document_path is not None:
+                    refused = _authorize(session, session._ensure(), document_path, allow_edit)
+                    if refused is not None:
+                        return refused
             previous = None
             try:
                 # The application flag batches COM reads without touching the
@@ -166,11 +245,16 @@ class NativeBackend:
                     session._command_in_progress(previous)
         return await self._workflow_native(run)
 
-    async def colorize(self, **kwargs) -> dict:
+    async def colorize(self, *, allow_edit: bool = False, **kwargs) -> dict:
         def run():
             from .color_bridge import colorize
             session = self.runtime._session
+            annotate_current(label="colorize")
             app = session._ensure()
+            if kwargs.get("dry_run") is not True:
+                refused = _authorize(session, app, kwargs.get("document_path"), allow_edit)
+                if refused is not None:
+                    return refused
             previous = session._command_in_progress(True)
             try:
                 return colorize(app, **kwargs)
@@ -182,6 +266,7 @@ class NativeBackend:
         """Read exact active geometry without activating, rebuilding or saving."""
         def run():
             from .design_validation import validate_design
+            annotate_current(label="design_validate")
             return validate_design(self.runtime._session._sw, **kwargs)
         return await self._workflow_native(run)
 
@@ -189,12 +274,14 @@ class NativeBackend:
         """Run isolated part copies on the single native STA worker."""
         def run():
             from .variant_study import run_variant_study
+            annotate_current(label="variant_study", budget_s=VARIANT_STUDY_BUDGET_S)
             return run_variant_study(self.runtime._session._sw, **kwargs)
         return await self._workflow_native(run)
 
     async def camera_state(self, action: str, **kwargs) -> dict:
         def run():
             from .render_state_bridge import camera_state
+            annotate_current(label=f"camera_state.{action}")
             return camera_state(self.runtime._session._ensure(), action, **kwargs)
         return await self._workflow_native(run)
 
@@ -203,6 +290,7 @@ class NativeBackend:
             raise ValueError("Unsupported pose state operation")
         def run():
             from .render_state_bridge import restore_poses
+            annotate_current(label="pose_state.restore")
             session = self.runtime._session
             previous = session._command_in_progress(True)
             try:
@@ -211,7 +299,7 @@ class NativeBackend:
                 session._command_in_progress(previous)
         return await self._workflow_native(run)
 
-    async def animation(self, operation: str, **kwargs) -> dict:
+    async def animation(self, operation: str, *, allow_edit: bool = False, **kwargs) -> dict:
         worker = getattr(self.runtime, "_worker", None)
         if worker is None:
             return {"ok": False, "error": "Assembly animation requires Windows and SOLIDWORKS"}
@@ -219,11 +307,16 @@ class NativeBackend:
         def run():
             from . import animation_bridge
             session = self.runtime._session
+            annotate_current(label=f"animation.{operation}")
             app = session._ensure()
             values = dict(kwargs)
             exact_active = values.pop("_exact_active", False)
             if not exact_active or operation not in {"pose", "visibility", "bend"}:
                 session._require_model()
+            if operation in _GATED_ANIMATION and values.get("dry_run") is not True:
+                refused = _authorize(session, app, values.get("document_path"), allow_edit)
+                if refused is not None:
+                    return refused
             if operation in {"pose", "visibility", "bend"}:
                 if operation == "pose":
                     from .pose_bridge import pose as target
@@ -241,6 +334,18 @@ class NativeBackend:
             return getattr(animation_bridge, operation)(app, **values)
 
         return await asyncio.shield(asyncio.wrap_future(worker.submit(run)))
+
+    def worker_health(self) -> dict:
+        """The STA worker's state (idle/busy/stalled/closed) without queuing work."""
+        worker = getattr(getattr(self, "runtime", None), "_worker", None)
+        health = getattr(worker, "health", None)
+        if not callable(health):
+            return {"state": "unavailable"}
+        try:
+            report = health()
+        except Exception:
+            return {"state": "unavailable"}
+        return report if isinstance(report, dict) else {"state": "unavailable"}
 
     def close(self) -> None:
         worker = getattr(self.runtime, "_worker", None)

@@ -10,6 +10,15 @@ from solidworks_mcp_pro import camera_bridge, pose_bridge, render_state_bridge, 
 from solidworks_mcp_pro import diagnostics
 
 
+class ActiveApp(str):
+    """Compares equal to its name; its active document already carries edit rights."""
+    ActiveDoc = object()
+
+
+def authorized(model):
+    return {"editable": True, "opened": False}
+
+
 class Worker:
     def submit(self, fn):
         future = Future()
@@ -24,9 +33,9 @@ def backend_with_session():
     calls = []
     def refuse():
         raise AssertionError("Exact-path workflows must not call _require_model")
-    session = SimpleNamespace(_ensure=lambda: "active-app", _require_model=refuse,
+    session = SimpleNamespace(_ensure=lambda: ActiveApp("active-app"), _require_model=refuse,
                               _command_in_progress=lambda value: calls.append(value) or False,
-                              _model=None)
+                              _model=None, rights=authorized, remember=lambda model, **kwargs: None)
     backend = NativeBackend.__new__(NativeBackend)
     backend.upstream = SimpleNamespace(_session=session, _worker=Worker())
     return backend, calls

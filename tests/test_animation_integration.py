@@ -222,6 +222,10 @@ class Worker:
         return future
 
 
+def authorized(model):
+    return {"editable": True, "opened": False}
+
+
 @pytest.mark.parametrize("operation,module,method,arguments", [
     ("inspect", animation_bridge, "inspect", {"document_path": DOCUMENT}),
     ("configure", animation_bridge, "configure", {"document_path": DOCUMENT, "configuration": "Acik"}),
@@ -230,7 +234,7 @@ class Worker:
 ])
 async def test_native_backend_routes_only_inside_existing_cad_worker(monkeypatch, operation, module, method, arguments):
     worker = Worker()
-    app = object()
+    app = SimpleNamespace(ActiveDoc=object())  # already carries edit rights
     calls = []
 
     def ensure():
@@ -250,7 +254,8 @@ async def test_native_backend_routes_only_inside_existing_cad_worker(monkeypatch
     monkeypatch.setattr(module, method, bridge_call)
     backend = NativeBackend.__new__(NativeBackend)
     backend.upstream = SimpleNamespace(_worker=worker, _session=SimpleNamespace(
-        _ensure=ensure, _require_model=require_model, _command_in_progress=lambda flag: False))
+        _ensure=ensure, _require_model=require_model, _command_in_progress=lambda flag: False,
+        rights=authorized))
     assert (await backend.animation(operation, **arguments))["ok"]
     assert worker.submitted == 1
     assert calls == ["ensure", "require_model", (method, arguments)]

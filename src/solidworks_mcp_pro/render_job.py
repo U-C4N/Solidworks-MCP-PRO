@@ -100,14 +100,17 @@ async def run_render_job(
     transforms: list[dict] | None = None, assignments: list[dict] | None = None,
     view: str = "isometric", quality: str = "standard", width: int | None = None,
     height: int | None = None, passes: int | None = None, denoiser: bool = True,
-    progress: Callable[[str], Any] | None = None,
+    progress: Callable[[str], Any] | None = None, allow_edit: bool = False,
 ) -> dict:
     """Preflight once, color/pose/frame, preview, final, then exact cleanup.
 
     The preview gate verifies image integrity and requested dimensions, not
     aesthetic quality. No automatic geometry repair or implicit disassembly is
     attempted. Caller must hold its CAD lease throughout this coroutine.
+    allow_edit=True is forwarded to the lasting color and pose edits only, so the
+    backend may adopt the exact active document; by default no keyword is sent.
     """
+    edit = {"allow_edit": True} if allow_edit is True else {}
     started = time.perf_counter()
     stages, cleanup_results, warnings = [], {}, []
     result = {"ok": False, "status": "failed", "saved": False, "rebuilt_after_pose": False,
@@ -202,13 +205,14 @@ async def run_render_job(
             camera_snapshot = captured["state"]
             if colors:
                 color_result = await stage("colorize", backend.colorize(
-                    document_path=document_path, assignments=colors, dry_run=False))
+                    document_path=document_path, assignments=colors, dry_run=False, **edit))
                 result["color_changes"] = color_result
                 result["changes_may_remain"] = color_result.get("mutation_attempted", True)
             if poses:
                 pose_attempted = True
                 await stage("pose", backend.animation("pose", document_path=document_path,
-                                                       transforms=poses, dry_run=False, _exact_active=True))
+                                                       transforms=poses, dry_run=False, _exact_active=True,
+                                                       **edit))
             await stage("camera", backend.visualize("configure_camera", document_path=document_path,
                                                     action="apply", view=view, fit=True, _exact_active=True))
             preview = await render("preview", preview_settings)

@@ -7,7 +7,7 @@ from importlib import resources
 from .catalogue import list_tools, validate_coverage
 from .errors import CadError
 from .session import NativeSession
-from .worker import StaWorker
+from .worker import StaWorker, annotate_current
 
 
 INSTRUCTIONS = (
@@ -19,6 +19,11 @@ INSTRUCTIONS = (
     "Read native failures, postconditions, rollback scope and measurements. Do not repeat uncertain operations. "
     "Entity IDs expire after model/configuration changes. Read solidworks://guide."
 )
+
+
+# Announced stall budgets (seconds) for native tools that legitimately run long.
+CALL_BUDGETS = {name: 1800.0 for name in (
+    "export", "make_drawing", "open_part", "open_assembly", "save_part", "save_assembly")}
 
 
 def failure(exc):
@@ -35,7 +40,10 @@ class _Dispatch:
         return list_tools()
 
     async def call_tool(self, name, arguments):
-        future = self.runtime._worker.submit(lambda: self.runtime._session.invoke(name, arguments))
+        def run():
+            annotate_current(label=name, budget_s=CALL_BUDGETS.get(name))
+            return self.runtime._session.invoke(name, arguments)
+        future = self.runtime._worker.submit(run)
         return await asyncio.shield(asyncio.wrap_future(future))
 
 
