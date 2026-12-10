@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -185,11 +186,24 @@ def _save_native(model, target, *, require_identity=True):
     return {"ok": True, "saved": True, **evidence}
 
 
+def _require_rights_to_overwrite_own_file(session, model, target):
+    """Re-saving a document over its own file needs edit rights; a save-as copy does not."""
+    existing = str(model.GetPathName())
+    if not existing:
+        return
+    if os.path.normcase(str(target)) == os.path.normcase(str(Path(existing).resolve())):
+        if not session.rights(model)["editable"]:
+            raise CadError("DOCUMENT_NOT_AUTHORIZED",
+                           "Overwriting this document's own file requires allow_edit=true when it is opened or activated.")
+
+
 def save_part(session, path):
     target = _file(path, ".sldprt")
     if target.suffix.lower() != ".sldprt":
         raise CadError("DOCUMENT_TYPE_MISMATCH", "Save a native part with the .sldprt extension.")
-    return _save_native(session._require_part(), target)
+    model = session._require_part()
+    _require_rights_to_overwrite_own_file(session, model, target)
+    return _save_native(model, target)
 
 
 def save_assembly(session, path):
@@ -199,6 +213,7 @@ def save_assembly(session, path):
     target = _file(path, ".sldasm")
     if target.suffix.lower() != ".sldasm":
         raise CadError("DOCUMENT_TYPE_MISMATCH", "Save a native assembly with the .sldasm extension.")
+    _require_rights_to_overwrite_own_file(session, model, target)
     return _save_native(model, target)
 
 
@@ -210,6 +225,11 @@ def close_part(session, save=False):
     if not rights["opened"] and not rights["editable"]:
         raise CadError("DOCUMENT_NOT_AUTHORIZED", "This session did not open or adopt the target document.")
     if save:
+        if not rights["editable"]:
+            raise CadError("DOCUMENT_NOT_AUTHORIZED",
+                           "Saving on close requires edit rights; open or activate the document with allow_edit=true.")
+        if bool(model.IsOpenedReadOnly()) or bool(model.IsOpenedViewOnly()):
+            raise CadError("DOCUMENT_READ_ONLY", "The document is open read-only or view-only and cannot be saved in place.")
         existing = str(model.GetPathName())
         if not existing:
             raise CadError("SAVE_PATH_REQUIRED", "Use save_part/save_assembly with an explicit new path first.")
@@ -321,7 +341,7 @@ def export(session, path, file_format=None, quality="fine", deviation_mm=None, a
                     setter(key, before)
             except Exception as exc:
                 restoration.append(f"{name}: {exc}")
-        for getter, setter, key, before, name in saved if preferences_started else ():
+        for getter, _setter, key, before, name in saved if preferences_started else ():
             try:
                 if getter(key) != before:
                     raise RuntimeError(f"{name}: expected {before!r}, native readback {getter(key)!r}")
@@ -395,6 +415,48 @@ def screenshot(session, path, view="iso", zoom_mm=None, show_planes=False, from_
     return result
 
 
+ISOMETRIC_VIEW_ID = 7  # swIsometricView
+
+
+def _standard_view_like(names, orientation_of, target):
+    """Return the first standard ("*"-prefixed) view whose 3x3 rotation matches target."""
+    expected = [float(value) for value in list(target)[:9]]
+    for name in names:
+        if not isinstance(name, str) or not name.startswith("*"):
+            continue
+        values = [float(value) for value in list(orientation_of(name) or ())[:9]]
+        if len(values) == 9 and len(expected) == 9 and all(
+                abs(actual - wanted) <= 1e-3 for actual, wanted in zip(values, expected)):
+            return name
+    raise CadError("DRAWING_ISOMETRIC_UNAVAILABLE",
+                   "No standard model view of the source part matches the isometric orientation.")
+
+
+def _isometric_view_name(source):
+    """Name the source part's isometric model view in any UI language.
+
+    Returns (name, source_view_changed). English installs list "*Isometric" and
+    the source view is untouched; localized installs are matched by orientation,
+    which requires showing views on the active source part.
+    """
+    names = [str(name) for name in (source.GetModelViewNames() or ())]
+    if "*Isometric" in names:
+        return "*Isometric", False
+
+    def orientation():
+        view = binding.wrap(source.ActiveView, "IModelView")
+        return tuple(binding.wrap(view.Orientation3, "IMathTransform").ArrayData)
+
+    source.ShowNamedView2("", ISOMETRIC_VIEW_ID)
+    target = orientation()
+
+    def orientation_of(name):
+        source.ShowNamedView2(name, -1)
+        return orientation()
+
+    return _standard_view_like(names, orientation_of, target), True
+
+
 def make_drawing(session, path):
     source = session._require_part()
     source_path = str(source.GetPathName())
@@ -405,20 +467,22 @@ def make_drawing(session, path):
     if target.suffix.lower() not in {".pdf", ".slddrw"}:
         raise CadError("DRAWING_FORMAT_UNSUPPORTED", "Use an editable .slddrw or a .pdf output.")
     app, drawing, result = session._ensure(), None, None
+    isometric, source_view_changed = _isometric_view_name(source)
     try:
         _new(session, 3)
         drawing = session._model
         doc = binding.wrap(drawing, "IDrawingDoc")
         if not doc.Create1stAngleViews2(source_path):
             raise CadError("DRAWING_VIEWS_FAILED", "Native first-angle drawing views could not be created.")
-        iso = doc.CreateDrawViewFromModelView3(source_path, "*Isometric", 0.22, 0.15, 0.0)
+        iso = doc.CreateDrawViewFromModelView3(source_path, isometric, 0.22, 0.15, 0.0)
         if iso is None:
             raise CadError("DRAWING_ISOMETRIC_FAILED", "Native isometric drawing view was not created.")
         annotations = doc.InsertModelAnnotations3(0, 8, True, False, False, False) or ()
         result = _save_native(drawing, target, require_identity=target.suffix.lower() == ".slddrw")
         result.update(projection="first_angle", views=["front", "top", "right", "isometric"],
                       dimension_count=len(annotations) if isinstance(annotations, (tuple, list)) else None,
-                      referenced_model=source_path)
+                      referenced_model=source_path, isometric_view=isometric,
+                      source_view_changed=source_view_changed)
     finally:
         if drawing is not None:
             session.close_document(drawing)

@@ -21,6 +21,31 @@ class Document:
         self.save_result = 0
         self.save_calls = []
         self.views_ok = True
+        self.read_only, self.view_only = False, False
+        self.view_names = ['*Front', '*Top', '*Right', '*Isometric']
+        self.orientations, self.view_ids, self.named_view_calls = {}, {}, []
+        self.orientation = (1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.)
+
+    def IsOpenedReadOnly(self):
+        self._live()
+        return self.read_only
+
+    def IsOpenedViewOnly(self):
+        self._live()
+        return self.view_only
+
+    def GetModelViewNames(self):
+        self._live()
+        return tuple(self.view_names)
+
+    def ShowNamedView2(self, name, view_id):
+        self._live()
+        self.named_view_calls.append((name, view_id))
+        self.orientation = self.orientations[name] if name else self.view_ids[view_id]
+
+    @property
+    def ActiveView(self):
+        return SimpleNamespace(Orientation3=SimpleNamespace(ArrayData=tuple(self.orientation)))
 
     @property
     def _oleobj_(self):
@@ -61,6 +86,7 @@ class Document:
         return self.views_ok
 
     def CreateDrawViewFromModelView3(self, path, view, x, y, z):
+        self.app.events.append(('model_view', path, view))
         return object()
 
     def InsertModelAnnotations3(self, *args):
@@ -1012,3 +1038,116 @@ def test_final_frame_flag_is_checked_after_background_restoration(coupled_cad, m
         d.close_part(session)
     assert caught.value.code == 'DOCUMENT_VISIBILITY_RESTORATION_FAILED'
     assert 'final frame visibility' in caught.value.message
+
+
+ISO = (.7071, 0., -.7071, -.4082, .8165, -.4082, .5774, .5774, .5774, 0., 0., 0., 1., 0., 0., 0.)
+FRONT = (1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.)
+
+
+def set_rights(session, model, *, editable, opened):
+    session._documents_rights[:] = [{"model": model, "editable": editable, "opened": opened}]
+
+
+def test_close_with_save_requires_edit_rights_not_just_ownership(cad):
+    session, app, model = cad
+    set_rights(session, model, editable=False, opened=True)
+    with pytest.raises(CadError) as caught:
+        d.close_part(session, save=True)
+    assert caught.value.code == 'DOCUMENT_NOT_AUTHORIZED'
+    assert model.save_calls == [] and not model.closed
+    result = d.close_part(session)
+    assert model.closed and result['saved'] is False
+
+
+@pytest.mark.parametrize('flag', ['read_only', 'view_only'])
+def test_close_with_save_refuses_a_read_only_or_view_only_document(cad, flag):
+    session, app, model = cad
+    set_rights(session, model, editable=True, opened=True)
+    setattr(model, flag, True)
+    with pytest.raises(CadError) as caught:
+        d.close_part(session, save=True)
+    assert caught.value.code == 'DOCUMENT_READ_ONLY'
+    assert model.save_calls == [] and not model.closed
+
+
+def test_close_with_save_and_edit_rights_saves_once_to_its_own_path(cad):
+    session, app, model = cad
+    set_rights(session, model, editable=True, opened=True)
+    path = model.path
+    result = d.close_part(session, save=True)
+    assert [call[0] for call in model.save_calls] == [str(Path(path).resolve())]
+    assert model.closed and result['saved'] is True
+
+
+def test_save_part_over_its_own_file_requires_edit_rights(cad, tmp_path):
+    session, app, model = cad
+    own = model.path
+    set_rights(session, model, editable=False, opened=True)
+    with pytest.raises(CadError) as caught:
+        d.save_part(session, own)
+    assert caught.value.code == 'DOCUMENT_NOT_AUTHORIZED'
+    assert model.save_calls == []
+    copy = d.save_part(session, str(tmp_path / 'copy.sldprt'))
+    assert copy['saved'] is True and len(model.save_calls) == 1
+
+
+def test_save_part_over_its_own_file_with_edit_rights_saves(cad):
+    session, app, model = cad
+    set_rights(session, model, editable=True, opened=True)
+    result = d.save_part(session, model.path)
+    assert result['saved'] is True and len(model.save_calls) == 1
+
+
+def test_save_assembly_over_its_own_file_requires_edit_rights(cad, tmp_path):
+    session, app, part = cad
+    path = tmp_path / 'top.sldasm'
+    path.write_bytes(b'saved assembly fixture')
+    assembly = Document(app, 'Top', kind=2, path=path)
+    app.documents.append(assembly)
+    app.ActiveDoc = assembly
+    session._model = assembly
+    set_rights(session, assembly, editable=False, opened=True)
+    with pytest.raises(CadError) as caught:
+        d.save_assembly(session, str(path))
+    assert caught.value.code == 'DOCUMENT_NOT_AUTHORIZED'
+    assert assembly.save_calls == []
+
+
+def test_standard_view_like_matches_only_starred_views_by_orientation():
+    views = {'Front': ISO, '*Front': FRONT, '*Isométrique': ISO}
+    seen = []
+    def orientation_of(name):
+        seen.append(name)
+        return views[name]
+    target = tuple(value + .0005 for value in ISO)
+    assert d._standard_view_like(['Front', '*Front', '*Isométrique'], orientation_of, target) == '*Isométrique'
+    assert 'Front' not in seen
+
+
+def test_standard_view_like_without_a_match_is_a_typed_error():
+    with pytest.raises(CadError) as caught:
+        d._standard_view_like(['Front', '*Front'], lambda name: FRONT, ISO)
+    assert caught.value.code == 'DRAWING_ISOMETRIC_UNAVAILABLE'
+
+
+def test_drawing_uses_english_isometric_without_changing_the_source_view(cad, tmp_path):
+    session, app, source = cad
+    install_template(app, tmp_path, 3)
+    result = d.make_drawing(session, str(tmp_path / 'drawing.pdf'))
+    assert [event[2] for event in app.events if event[0] == 'model_view'] == ['*Isometric']
+    assert source.named_view_calls == []
+    assert result['isometric_view'] == '*Isometric' and result['source_view_changed'] is False
+
+
+def test_drawing_finds_a_localized_isometric_by_orientation(cad, tmp_path):
+    session, app, source = cad
+    install_template(app, tmp_path, 3)
+    source.view_names = ['*Front', '*Isométrique']
+    source.view_ids = {7: ISO}
+    source.orientations = {'*Front': FRONT, '*Isométrique': ISO}
+    result = d.make_drawing(session, str(tmp_path / 'drawing.pdf'))
+    assert source.named_view_calls[0] == ('', 7)
+    assert set(source.named_view_calls[1:]) <= {('*Front', -1), ('*Isométrique', -1)}
+    assert ('*Isométrique', -1) in source.named_view_calls
+    assert [event[2] for event in app.events if event[0] == 'model_view'] == ['*Isométrique']
+    assert result['isometric_view'] == '*Isométrique' and result['source_view_changed'] is True
