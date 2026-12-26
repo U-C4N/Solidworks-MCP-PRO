@@ -41,6 +41,23 @@ def disconnected(exc) -> CadError | None:
     return None
 
 
+def reverted(failure, restore) -> CadError:
+    """The failure of a self-guarded write after restore() put the old values back.
+
+    restore returns whether it verified them; without that the outcome is uncertain.
+    """
+    rollback = {"attempted": True}
+    try:
+        rollback["verified"] = bool(restore())
+    except Exception as exc:
+        rollback.update(verified=False, error=str(exc)[:500])
+    details = {**(getattr(failure, "details", None) or {}), "rollback": rollback}
+    if not rollback["verified"]:
+        details.update(outcome_may_be_indeterminate=True, mutation_started=True)
+    return CadError(getattr(failure, "code", "NATIVE_OPERATION_FAILED"), getattr(failure, "message", str(failure)),
+                    **details)
+
+
 def _uncertain(failure) -> bool:
     """Whether a handler said itself that its own work may remain."""
     details = getattr(failure, "details", None) or {}
@@ -533,14 +550,19 @@ class NativeSession:
                 volume = _Reader(model).mass()["volume_mm3"]
         except Exception:
             volume = None
+        return {**self._selection_snapshot(model), "features": features, "native_errors": native_errors,
+                "volume_mm3": volume, "configuration": str(model.GetActiveConfiguration().Name)}
+
+    @staticmethod
+    def _selection_snapshot(model):
+        """What _restore_selection needs to select the same entities again."""
         manager = binding.wrap(model.SelectionManager, "ISelectionMgr")
         count = int(manager.GetSelectedObjectCount2(-1))
         if not 0 <= count <= 10000:
             raise CadError("SELECTION_INVENTORY_INVALID", "Native selection inventory is oversized or invalid.")
-        selection = [(manager.GetSelectedObject6(index, -1), int(manager.GetSelectedObjectMark(index)))
-                     for index in range(1, count + 1)]
-        return {"model": model, "features": features, "native_errors": native_errors, "volume_mm3": volume,
-                "selection": selection, "configuration": str(model.GetActiveConfiguration().Name)}
+        return {"model": model, "selection": [
+            (manager.GetSelectedObject6(index, -1), int(manager.GetSelectedObjectMark(index)))
+            for index in range(1, count + 1)]}
 
     def _restore_selection(self, snapshot):
         if snapshot is None:

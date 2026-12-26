@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 
 
-FILE_WRITE_TOOLS = frozenset({"save_part", "save_assembly", "export", "screenshot", "make_drawing"})
+FILE_WRITE_TOOLS = frozenset({"save_part", "save_assembly", "export", "screenshot", "make_drawing", "bom"})
 FILE_OPEN_TOOLS = frozenset({"open_part", "open_assembly"})
 ABSOLUTE_PATH_TOOLS = FILE_WRITE_TOOLS | FILE_OPEN_TOOLS
 RELATIVE_PATH_ERROR = "RELATIVE_PATH: give an absolute path, or start it with ~ or %USERPROFILE%."
@@ -67,10 +67,10 @@ RULES: dict[str, dict[str, dict]] = {
     "add_rib": {"start_mm": POINT2, "end_mm": POINT2, "toward_mm": POINT2,
                 "thickness_mm": POSITIVE, "z_mm": NONNEGATIVE},
     "add_thread": {"length_mm": POSITIVE},
-    "add_hole": {"diameter_mm": POSITIVE},
+    "add_hole": {"diameter_mm": POSITIVE, "points_mm": array(POINT2, 1, 64)},
     "add_counterbore_hole": {"clearance_diameter_mm": POSITIVE, "cbore_diameter_mm": POSITIVE,
                              "cbore_depth_mm": POSITIVE},
-    "add_hole_on_face": {"diameter_mm": POSITIVE, "depth_mm": POSITIVE},
+    "add_hole_on_face": {"diameter_mm": POSITIVE, "depth_mm": POSITIVE, "points_mm": array(POINT3, 1, 64)},
     "add_hole_wizard": {"depth_mm": POSITIVE},
     "add_boss_on_face": {"diameter_mm": POSITIVE, "height_mm": POSITIVE},
     "add_text_on_face": {"height_mm": POSITIVE, "depth_mm": POSITIVE},
@@ -101,6 +101,7 @@ RULES: dict[str, dict[str, dict]] = {
     "slice_mesh": {"heights_mm": array(NUMBER, 0)},
     "compare_with_mesh": {"heights_mm": array(NUMBER, 0), "offset_mm": POINT3},
 }
+RULES["cut_revolve"] = RULES["add_revolved_profile"]
 for _name, _points in (
     ("add_extruded_profile", POLYGON2), ("add_extruded_spline", POLYGON2),
     ("add_extruded_profile_on_plane", POLYGON_PLANE), ("add_extruded_profile_on_face", POLYGON3),
@@ -193,14 +194,14 @@ def normalize_args(name: str, arguments: dict) -> dict:
         expanded = expand_path(document_path)
         if expanded != document_path and os.path.isabs(expanded):
             args["document_path"] = os.path.abspath(expanded)
-    if name in ABSOLUTE_PATH_TOOLS and "path" in args:
+    if name in ABSOLUTE_PATH_TOOLS and "path" in args and (name != "bom" or args["path"] is not None):
         path = args["path"]
         if type(path) is not str or not path or "\x00" in path:
             raise ValueError("path must be a nonempty file path without NUL characters")
         path = expand_path(path)
         if not os.path.isabs(path):
             raise ValueError(RELATIVE_PATH_ERROR)
-        suffix = {"save_part": ".sldprt", "save_assembly": ".sldasm"}.get(name)
+        suffix = {"save_part": ".sldprt", "save_assembly": ".sldasm", "bom": ".csv"}.get(name)
         if suffix and not path.lower().endswith(suffix):
             path += suffix
         args["path"] = os.path.abspath(path)
@@ -229,6 +230,10 @@ def normalize_args(name: str, arguments: dict) -> dict:
             if heights and all(type(value) in (int, float) for value in heights):
                 if heights[0] != 0 or any(hi <= lo for lo, hi in zip(heights, heights[1:])):
                     raise ValueError("heights_mm must start at zero and strictly increase")
+    if name in {"add_hole", "add_hole_on_face"}:
+        single = [args.get(key) is not None for key in ("x_mm", "y_mm", "z_mm")[:2 if name == "add_hole" else 3]]
+        if any(single) if args.get("points_mm") is not None else not all(single):
+            raise ValueError(f"INVALID_ARGUMENT: {name} needs one complete centre point or points_mm, exactly one")
     if name == "extrude_sketch":
         depth, up_to = args.get("depth_mm"), args.get("up_to")
         if (depth is None) == (up_to is None):
@@ -250,6 +255,8 @@ def guard_native_write(name: str, arguments: dict) -> dict:
     overwrite = args.pop("overwrite", False)
     if type(overwrite) is not bool:
         raise ValueError("overwrite must be a boolean")
+    if args.get("path") is None:
+        return args  # bom writes a file only when it gets a path.
     target = Path(args["path"])
     if target.is_dir():
         raise ValueError("OUTPUT_IS_DIRECTORY: output path names an existing directory")

@@ -453,3 +453,14 @@ def test_summary_keeps_plan_evidence_and_worker():
     # Repair steps and validated dry-run steps are not receipts.
     assert "step_results" not in summarize({"ok": True, "plan_id": "p", "steps": [{"action": "rebuild"}]})
     assert "step_results" not in summarize({"ok": True, "steps": [{"index": 1, "tool": "add_box"}]})
+
+
+def test_a_plan_may_leave_out_the_path_of_a_bom(tmp_path):
+    calls, invoke = recorder()
+    engine = WorkflowEngine({"bom": contracts()["bom"]}, invoke)
+    plain = {"tool": "bom", "arguments": {}}
+    result = run(engine.execute([plain, plain], request_id="bom"))
+    assert result["ok"] and result["status"] == "validated", result
+    written = {"tool": "bom", "arguments": {"path": str(tmp_path / "a.csv")}}
+    assert run(engine.execute([written, written], request_id="bom"))["code"] == "OUTPUT_REUSED"
+    assert run(engine.execute([plain], request_id="bom", dry_run=False))["ok"] and calls == [("bom", {})]

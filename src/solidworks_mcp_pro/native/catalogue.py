@@ -14,13 +14,14 @@ from .errors import CadError
 READ_ONLY = frozenset({"get_status", "list_documents", "list_bodies", "list_dimensions", "read_sketch",
     "list_features", "list_equations", "get_mass_properties", "get_bounding_box", "list_faces", "list_edges",
     "list_components", "get_assembly_bounding_box", "measure_distance", "check_printability", "slice_mesh",
-    "compare_with_mesh", "check_interference"})
+    "compare_with_mesh", "check_interference", "measure"})
 OFFLINE = frozenset({"slice_mesh"})
 DOCUMENT_OPERATIONS = frozenset({"get_status", "new_part", "list_documents", "activate_document", "close_part",
-    "save_part", "open_part", "new_assembly", "open_assembly", "save_assembly", "export", "screenshot", "make_drawing"})
+    "save_part", "open_part", "new_assembly", "open_assembly", "save_assembly", "export", "screenshot", "make_drawing",
+    "bom"})
 
-# Mutating tools that check edit rights themselves and record no undo unit.
-SELF_GUARDED = frozenset({"rebuild"})
+# Tools that check edit rights themselves and record no undo unit: rebuild, and two that mix reads and writes.
+SELF_GUARDED = frozenset({"rebuild", "custom_properties", "configurations"})
 
 
 @lru_cache(maxsize=1)

@@ -750,9 +750,9 @@ def test_dimension_dialog_setting_is_restored_if_dimension_creation_raises(sessi
     assert session.preferences == [(10, False), (10, True)]
 
 
-def test_all_thirty_public_geometry_handlers_are_distinct_implementations():
-    assert len(g.TOOLS) == 30
-    assert len({function.__code__ for function in g.TOOLS.values()}) == 30
+def test_all_thirty_one_public_geometry_handlers_are_distinct_implementations():
+    assert len(g.TOOLS) == 31
+    assert len({function.__code__ for function in g.TOOLS.values()}) == 31
     assert all(function.__module__ == 'solidworks_mcp_pro.native.geometry' for function in g.TOOLS.values())
 
 
@@ -952,3 +952,109 @@ def test_simple_profiles_are_accepted():
     ring[10], ring[500] = ring[500], ring[10]
     with pytest.raises(CadError):
         g.rotated_points(ring)
+
+
+def with_volumes(session, *values):
+    """Successive solid volumes the native mass reader reports."""
+    left = list(values)
+    session.get_mass_properties = lambda: {"mass_properties": {"volume_mm3": left.pop(0)}}
+    plain = session.feature_result
+    session.feature_result = lambda *args, **kw: {**plain(*args, **kw), **session.get_mass_properties()}
+
+
+def test_cut_revolve_is_the_revolve_call_with_is_cut(session):
+    profile = [[5, 0], [6, 0], [6, 2], [5, 2]]
+    g.add_revolved_profile(session, profile)
+    with_volumes(session, 1000., 900.)
+    result = g.cut_revolve(session, profile)
+    boss, cut = [args for op, args in session.model.calls if op == 'FeatureRevolve2']
+    assert boss[3] is False and cut[3] is True and boss[:3] + boss[4:] == cut[:3] + cut[4:]
+    assert result['feature'] == 'RevolveCut'
+
+
+def test_cut_revolve_that_removes_nothing_is_an_error(session):
+    with_volumes(session, 1000., 1000.)
+    with pytest.raises(CadError) as caught:
+        g.cut_revolve(session, [[5, 0], [6, 0], [6, 2]])
+    assert caught.value.code == 'CUT_REMOVED_NOTHING'
+
+
+def with_relations(session, kept):
+    """Count sketch relations per segment the way ISketchSegment does."""
+    Segment.GetRelationsCount = lambda self: getattr(self, 'relations', 0)
+
+    def constrain(relation):
+        session.model.calls.append(('SketchAddConstraints', relation))
+        if kept:
+            for entity, _ in session.model.selected:
+                entity.relations = getattr(entity, 'relations', 0) + 1
+    session.model.SketchAddConstraints = constrain
+
+
+@pytest.fixture
+def relations(monkeypatch):
+    monkeypatch.setattr(Segment, 'GetRelationsCount', lambda self: 0, raising=False)
+    return with_relations
+
+
+def operations(session):
+    return [op for op, _ in session.model.calls]
+
+
+def test_several_holes_are_one_sketch_one_cut_and_one_dimension(session, relations):
+    relations(session, kept=True)
+    centres = [[10, 10], [90, 10], [90, 60], [10, 60]]
+    result = g.add_hole(session, 6, points_mm=centres)
+    ops = operations(session)
+    assert ops.count('CreateCircleByRadius') == 4 and ops.count('FeatureCut4') == 1
+    assert ops.count('AddDimension2') == 1 and ops.count('SketchAddConstraints') == 3
+    assert ('SketchAddConstraints', 'sgSAMELENGTH') in session.model.calls
+    assert len([f for f in session.model.features if f.kind == 'ProfileFeature']) == 1
+    assert result['count'] == 4 and result['centers_mm'] == [[x, y, 10.] for x, y in centres]
+    assert list(result['dimensions']) == ['diameter']
+
+
+def test_lost_equal_relations_give_every_circle_its_own_dimension(session, relations):
+    relations(session, kept=False)
+    result = g.add_hole_on_face(session, 6, '+z', points_mm=[[10, 10, 10], [20, 10, 10], [30, 10, 10]], depth_mm=4)
+    assert operations(session).count('AddDimension2') == 3
+    assert list(result['dimensions']) == ['diameter', 'diameter_2', 'diameter_3']
+    cut = next(args for op, args in session.model.calls if op == 'FeatureCut4')
+    assert cut[5] == .004
+
+
+def test_one_hole_sends_exactly_the_former_calls(session):
+    result = g.add_hole(session, 6, 20, 30)
+    assert operations(session) == ['CreateCircleByRadius', 'AddDimension2', 'FeatureCut4']
+    assert 'centers_mm' not in result and result['center_mm'] == [20, 30, 10]
+
+
+@pytest.mark.parametrize('call', [
+    lambda s: g.add_hole(s, 6),
+    lambda s: g.add_hole(s, 6, 1),
+    lambda s: g.add_hole(s, 6, 1, 2, points_mm=[[1, 2]]),
+    lambda s: g.add_hole(s, 6, y_mm=2, points_mm=[[1, 2]]),
+    lambda s: g.add_hole(s, 6, points_mm=[]),
+    lambda s: g.add_hole(s, 6, points_mm=[[i, 0] for i in range(65)]),
+    lambda s: g.add_hole(s, 6, points_mm=[[1, 2, 3]]),
+    lambda s: g.add_hole(s, 6, points_mm=[[1, 2], [1, 2]]),
+    lambda s: g.add_hole_on_face(s, 6, '+z', 1, 2),
+    lambda s: g.add_hole_on_face(s, 6, '+z', points_mm=[[1, 2]]),
+    lambda s: g.add_hole_on_face(s, 6, '+z', points_mm=[[1, 2, 3]], from_edges=True),
+])
+def test_hole_centres_need_exactly_one_valid_form_before_com(call):
+    with pytest.raises(CadError) as caught:
+        call(None)
+    assert caught.value.code == 'INVALID_ARGUMENT'
+
+
+def test_one_bad_centre_leaves_the_part_alone(session):
+    session.model.face.GetClosestPointOn = lambda x, y, z: [min(x, .05), y, .01]
+    with pytest.raises(CadError, match='outside'):
+        g.add_hole(session, 6, points_mm=[[10, 10], [80, 10]])
+    assert not session.model.calls
+
+
+def test_holes_may_lie_on_both_halves_of_a_split_top(session, split_top, relations):
+    relations(session, kept=True)
+    assert g.add_hole(session, 6, points_mm=[[20, 10], [80, 10]])['count'] == 2

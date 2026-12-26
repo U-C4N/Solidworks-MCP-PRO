@@ -17,10 +17,18 @@ import xml.etree.ElementTree as ET
 
 from . import binding, topology
 from .errors import CadError
+from .session import reverted
 
 
 # swFeatureChamferOption_e and swDeleteSelectionOptions_e.
 CHAMFER_FLIP, CHAMFER_TANGENT = 1, 4
+CONFIGURATION_DONT_ACTIVATE = 128  # swConfigOption_DontActivate
+# swSetValue_InThisConfiguration, _InAllConfigurations and _InSpecificConfigurations.
+CONFIGURATION_SCOPES = {"this": 1, "all": 2, "named": 3}
+FEATURE_FIELDS = ("name", "type", "parent", "suppressed", "error_code", "warning")
+# Tree entries every document has; types ending in Folder are left out as well.
+TEMPLATE_TYPES = frozenset({"RefPlane", "RefAxis", "OriginProfileFeature", "DetailCabinet", "MateGroup",
+                            "AmbientLight", "DirectionLight"})
 DELETE_CHILDREN, DELETE_ABSORBED = 1, 2
 
 
@@ -799,13 +807,19 @@ def read_sketch(session, name):
             "fully_defined": status == 3}
 
 
-def list_features(session):
+def list_features(session, compact=False, user_only=False, fields=None, limit=None, offset=0):
+    topology.check_rows(FEATURE_FIELDS, fields, limit, offset, compact)
+    if type(user_only) is not bool:
+        raise CadError("INVALID_ARGUMENT", "user_only must be boolean.")
     result = []
     for feature, parent in _walk(_model(session)):
+        kind = str(feature.GetTypeName2())
+        if user_only and (kind in TEMPLATE_TYPES or kind.endswith("Folder")):
+            continue
         code, warning = feature.GetErrorCode2()
-        result.append({"name": str(feature.Name), "type": str(feature.GetTypeName2()), "parent": parent,
+        result.append({"name": str(feature.Name), "type": kind, "parent": parent,
                        "suppressed": bool(feature.IsSuppressed()), "error_code": int(code), "warning": bool(warning)})
-    return {"ok": True, "count": len(result), "features": result}
+    return topology.row_result("features", result, fields, limit, offset, compact)
 
 
 def _equation_manager(model):
@@ -1000,6 +1014,230 @@ def delete_feature(session, name, with_children=False, with_equations=False, dry
     return {**plan, "ok": rebuilt and not exists and not broken, "deleted": not exists,
             "rebuild_ok": rebuilt, "broken_features": broken,
             "changes_may_remain": not rebuilt or bool(broken)}
+
+
+def rename_feature(session, name, new_name):
+    """Rename one feature; dimension names such as D1@<name> follow it, equations would not."""
+    new_name = _text(new_name, "New feature name")
+    if any(c in new_name for c in '@"'):
+        raise CadError("INVALID_ARGUMENT", "A feature name cannot contain @ or a double quote.")
+    feature = _feature(session, name)
+    # SOLIDWORKS compares names without case, but the feature may change its own case.
+    if any(str(f.Name).casefold() == new_name.casefold() and str(f.Name) != name for f, _ in _walk(_model(session))):
+        raise CadError("FEATURE_NAME_TAKEN", f"Another feature is already named {new_name!r}.")
+    manager = _equation_manager(_model(session))
+    mention = f'@{name}"'.casefold()
+    equations = [text for text in (str(manager.Equation(i)) for i in range(int(manager.GetCount())))
+                 if mention in text.casefold()]
+    if equations:
+        raise CadError("REFERENCING_EQUATIONS_PRESENT", "Equations refer to this feature by name; change them first.",
+                       equations=equations)
+    feature.Name = new_name
+    if str(feature.Name) != new_name:
+        actual = str(feature.Name)
+        if actual != name:
+            feature.Name = name
+        raise CadError("FEATURE_RENAME_FAILED", "SOLIDWORKS did not keep the new feature name.", actual_name=actual)
+    return {"ok": True, "name": new_name, "previous_name": name, "saved": False}
+
+
+def _configured(model):
+    if int(model.GetType()) not in (1, 2):
+        raise CadError("MODEL_REQUIRED", "Configurations belong to a part or an assembly.")
+    return model
+
+
+def _configuration_names(model):
+    return [str(value) for value in _array(model.GetConfigurationNames(), "configuration names")]
+
+
+def _active_configuration(model):
+    return str(binding.wrap(model.GetActiveConfiguration(), "IConfiguration").Name)
+
+
+def _known_configuration(model, name):
+    names = _configuration_names(model)
+    if name not in names:
+        raise CadError("CONFIGURATION_NOT_FOUND", f"No configuration is named {name!r}.", available=names[:50])
+    return name
+
+
+def _configuration_parent(model, name):
+    configuration = binding.wrap(model.GetConfigurationByName(name), "IConfiguration")
+    parent = binding.wrap(configuration.GetParent(), "IConfiguration")
+    return configuration, str(parent.Name) if parent is not None else None
+
+
+def _list_configurations(session):
+    model = _configured(session._require_model())
+    active, rows = _active_configuration(model), []
+    for name in _configuration_names(model):
+        configuration, parent = _configuration_parent(model, name)
+        rows.append({"name": name, "active": name == active, "parent": parent,
+                     "description": str(configuration.Description or "")})
+    return {"ok": True, "active": active, "count": len(rows), "configurations": rows}
+
+
+def _show_configuration(session, model, name):
+    """Activate one configuration and report whether it is the active one."""
+    session._topology_cache = {}
+    model.ShowConfiguration2(name)
+    return _active_configuration(model) == name
+
+
+def _add_configuration(session, name, parent, description):
+    model = _configured(session._require_editable())
+    names, active = _configuration_names(model), _active_configuration(model)
+    if name.casefold() in {value.casefold() for value in names}:
+        raise CadError("CONFIGURATION_EXISTS", f"A configuration named {name!r} already exists.")
+    if parent is not None:
+        _known_configuration(model, parent)
+
+    def restore():
+        shown = _active_configuration(model) == active or _show_configuration(session, model, active)
+        if name in _configuration_names(model):
+            model.DeleteConfiguration2(name)
+        return shown and _configuration_names(model) == names
+
+    try:
+        manager = binding.wrap(model.ConfigurationManager, "IConfigurationManager")
+        manager.AddConfiguration2(name, "", "", CONFIGURATION_DONT_ACTIVATE, parent or "", description or "", True)
+        if name not in _configuration_names(model):
+            raise CadError("CONFIGURATION_CREATE_FAILED", "SOLIDWORKS did not create the configuration.")
+        if _active_configuration(model) != active and not _show_configuration(session, model, active):
+            raise CadError("CONFIGURATION_ACTIVATION_FAILED", "The earlier active configuration could not be shown again.")
+        actual_parent = _configuration_parent(model, name)[1]
+        if actual_parent != parent:
+            raise CadError("CONFIGURATION_CREATE_FAILED", "The new configuration has a different parent.",
+                           actual_parent=actual_parent)
+    except Exception as exc:
+        raise reverted(exc, restore) from exc
+    return {"ok": True, "name": name, "parent": parent, "active": active, "saved": False}
+
+
+def _activate_configuration(session, name):
+    model = _configured(session._require_editable())
+    previous = _active_configuration(model)
+    _known_configuration(model, name)
+    if name != previous:
+        try:
+            if not _show_configuration(session, model, name):
+                raise CadError("CONFIGURATION_ACTIVATION_FAILED", f"SOLIDWORKS did not activate {name!r}.")
+        except Exception as exc:
+            raise reverted(exc, lambda: _active_configuration(model) == previous
+                           or _show_configuration(session, model, previous)) from exc
+    return {"ok": True, "active": name, "previous": previous, "changed": name != previous, "saved": False}
+
+
+def _delete_configuration(session, name):
+    model = _configured(session._require_editable())
+    _known_configuration(model, name)
+    active = _active_configuration(model)
+    if name == active:
+        raise CadError("CONFIGURATION_ACTIVE", "The active configuration cannot be deleted; activate another one first.")
+    names = _configuration_names(model)
+    derived = [value for value in names if _configuration_parent(model, value)[1] == name]
+    if derived:
+        raise CadError("DERIVED_CONFIGURATIONS_PRESENT", "Delete the configurations derived from it first.",
+                       derived=derived)
+    model.DeleteConfiguration2(name)
+    if name in _configuration_names(model):
+        raise CadError("CONFIGURATION_DELETE_FAILED", "SOLIDWORKS kept the configuration.")
+    return {"ok": True, "deleted": name, "active": active, "saved": False}
+
+
+def _set_configured_dimension(session, dimension_name, value, scope, names):
+    model = _configured(session._require_editable())
+    if scope == "named":
+        targets = [_known_configuration(model, name) for name in names]
+    else:
+        targets = _configuration_names(model) if scope == "all" else [_active_configuration(model)]
+    dimension, unit = _dimension(model, dimension_name)
+    if int(dimension.DrivenState) != 2:
+        raise CadError("DIMENSION_NOT_DRIVING", "A driven/reference dimension cannot be assigned.")
+    specific = CONFIGURATION_SCOPES["named"]
+
+    def read(name):
+        values = _array(dimension.GetSystemValue3(specific, binding.array_string([name])), "dimension values")
+        if len(values) != 1:
+            raise CadError("DIMENSION_UNAVAILABLE", f"No dimension value could be read in {name!r}.")
+        return _number(values[0], "Native dimension")
+
+    def public(raw):
+        return raw * 1000 if unit == "mm" else math.degrees(raw)
+
+    previous = {name: read(name) for name in targets}
+    broken_before = {(entry["name"], entry["code"]) for entry in _feature_errors(model)}
+    requested = value / 1000 if unit == "mm" else math.radians(value)
+
+    def restore():
+        for name, old in previous.items():
+            dimension.SetSystemValue3(old, specific, binding.array_string([name]))
+        rebuilt = bool(model.EditRebuild3())
+        return rebuilt and all(math.isclose(read(name), old, rel_tol=1e-10, abs_tol=1e-12)
+                               for name, old in previous.items())
+
+    session._topology_cache = {}
+    try:
+        code = int(dimension.SetSystemValue3(requested, CONFIGURATION_SCOPES[scope],
+                                             binding.array_string(targets) if scope == "named" else None))
+        actual = {name: read(name) for name in targets}
+        lost = [name for name in targets if not math.isclose(public(actual[name]), value, rel_tol=1e-10, abs_tol=1e-6)]
+        if code or lost:
+            raise CadError("DIMENSION_NOT_RETAINED", "SOLIDWORKS did not keep the value in every configuration.",
+                           native_code=code, configurations=lost)
+        rebuilt = bool(model.EditRebuild3())
+        broken = [entry for entry in _feature_errors(model) if (entry["name"], entry["code"]) not in broken_before]
+        if not rebuilt or broken:
+            raise CadError("DIMENSION_POSTCONDITION_FAILED", "The model did not rebuild with the new value.",
+                           broken_features=broken)
+    except Exception as exc:
+        raise reverted(exc, restore) from exc
+    return {"ok": True, "dimension": dimension_name, "unit": unit, "scope": scope, "configurations": [
+        {"name": name, "previous": public(previous[name]), "value": public(actual[name])} for name in targets],
+        "rebuild_ok": rebuilt, "saved": False}
+
+
+CONFIGURATION_ARGUMENTS = {  # action: (required, optional)
+    "list": ((), ()), "add": (("name",), ("parent", "description")), "activate": (("name",), ()),
+    "delete": (("name",), ()), "set_dimension": (("dimension_name", "value_mm"), ("configurations",))}
+
+
+def configurations(session, action="list", name=None, parent=None, description=None, dimension_name=None,
+                   value_mm=None, scope="this", configurations=None):
+    """Read or change the configurations; every write is checked and undone here when it fails."""
+    if action not in CONFIGURATION_ARGUMENTS:
+        raise CadError("INVALID_ARGUMENT", "action must be " + ", ".join(CONFIGURATION_ARGUMENTS) + ".")
+    given = {key for key, value in (("name", name), ("parent", parent), ("description", description),
+                                    ("dimension_name", dimension_name), ("value_mm", value_mm),
+                                    ("configurations", configurations)) if value is not None}
+    required, optional = CONFIGURATION_ARGUMENTS[action]
+    if set(required) - given or given - {*required, *optional}:
+        raise CadError("INVALID_ARGUMENT", f"{action} needs {', '.join(required) or 'no other argument'}"
+                       + (f" and accepts {', '.join(optional)}" if optional else "") + ".")
+    for label, value in (("name", name), ("parent", parent), ("dimension_name", dimension_name)):
+        if value is not None:
+            _text(value, label)
+    if description is not None and (not isinstance(description, str) or len(description) > 1024 or "\x00" in description):
+        raise CadError("INVALID_ARGUMENT", "description must be text of at most 1024 characters.")
+    if scope not in CONFIGURATION_SCOPES or action != "set_dimension" and scope != "this":
+        raise CadError("INVALID_ARGUMENT", "scope is this, all or named, and only for set_dimension.")
+    if (scope == "named") != (configurations is not None):
+        raise CadError("INVALID_ARGUMENT", "scope=named needs configurations, and only scope=named takes them.")
+    if action == "list":
+        return _list_configurations(session)
+    if action == "add":
+        return _add_configuration(session, name, parent, description)
+    if action == "activate":
+        return _activate_configuration(session, name)
+    if action == "delete":
+        return _delete_configuration(session, name)
+    value = _number(value_mm, "value_mm")
+    if configurations is not None:
+        if not isinstance(configurations, (list, tuple)) or not 1 <= len(configurations) <= 256:
+            raise CadError("INVALID_ARGUMENT", "configurations must list 1 to 256 names.")
+        configurations = list(dict.fromkeys(_text(entry, "Configuration name") for entry in configurations))
+    return _set_configured_dimension(session, dimension_name, value, scope, configurations)
 
 
 def suppress_feature(session, name, suppress=True):
@@ -1258,5 +1496,5 @@ def _assign_material(session, path, canonical_name, density):
 TOOLS = {name: globals()[name] for name in (
     "list_bodies", "combine_bodies", "split_body", "add_thread", "add_fillet", "add_full_round", "add_chamfer",
     "add_linear_pattern", "add_circular_pattern", "add_mirror", "add_shell", "set_dimension", "list_dimensions",
-    "read_sketch", "list_features", "delete_feature", "suppress_feature", "reorder_feature", "set_appearance",
+    "read_sketch", "list_features", "delete_feature", "rename_feature", "configurations", "suppress_feature", "reorder_feature", "set_appearance",
     "set_material", "set_equation", "set_equations", "list_equations", "delete_equation")}

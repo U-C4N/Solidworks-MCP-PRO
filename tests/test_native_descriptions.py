@@ -99,7 +99,7 @@ def test_close_part_offers_an_explicit_discard():
 
 def test_self_guarded_tools_exist_and_are_neither_reads_nor_document_operations():
     from solidworks_mcp_pro.native.catalogue import DOCUMENT_OPERATIONS, SELF_GUARDED
-    assert SELF_GUARDED == {"rebuild"} and SELF_GUARDED <= set(contracts())
+    assert SELF_GUARDED == {"rebuild", "custom_properties", "configurations"} and SELF_GUARDED <= set(contracts())
     assert not SELF_GUARDED & (READ_ONLY | DOCUMENT_OPERATIONS)
 
 
@@ -111,3 +111,30 @@ def test_hole_wizard_size_names_both_spellings():
 @pytest.mark.parametrize("tool,field", [("add_chamfer", "tangent_propagation"), ("delete_feature", "with_absorbed")])
 def test_new_options_default_to_the_former_behaviour(tool, field):
     assert contracts()[tool]["properties"][field] == {"default": True, "type": "boolean"}
+
+
+def test_new_tools_are_classified_by_what_they_do():
+    from solidworks_mcp_pro.native.catalogue import DOCUMENT_OPERATIONS, SELF_GUARDED
+    new = {"custom_properties", "configurations", "rename_feature", "cut_revolve", "measure", "bom"}
+    assert new <= set(contracts())
+    assert "measure" in READ_ONLY and "bom" in DOCUMENT_OPERATIONS and "bom" not in READ_ONLY
+    assert not {"rename_feature", "cut_revolve"} & (READ_ONLY | DOCUMENT_OPERATIONS | SELF_GUARDED)
+    assert "feature:<name>:" in FIELD_DESCRIPTIONS["face"]
+
+
+def test_cut_revolve_takes_the_arguments_of_add_revolved_profile():
+    boss, cut = contracts()["add_revolved_profile"], contracts()["cut_revolve"]
+    assert list(boss["properties"]) == list(cut["properties"]) and boss["required"] == cut["required"]
+
+
+@pytest.mark.parametrize("name", sorted(contracts()))
+def test_contract_fields_and_defaults_are_the_handler_signature(name):
+    import inspect
+
+    from solidworks_mcp_pro.native.catalogue import handler
+    parameters = list(inspect.signature(handler(name)).parameters.values())[1:]
+    fields = contracts()[name].get("properties", {})
+    assert {p.name for p in parameters if not p.name.startswith("_")} == set(fields)
+    for parameter in parameters:
+        if "default" in fields.get(parameter.name, {}):
+            assert parameter.default == fields[parameter.name]["default"], (name, parameter.name)

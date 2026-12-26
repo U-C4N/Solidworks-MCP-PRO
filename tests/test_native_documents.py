@@ -1434,3 +1434,108 @@ def test_rebuild_still_needs_edit_rights(cad):
     set_rights(session, model, editable=False, opened=True)
     model.ForceRebuild3 = lambda top_only: pytest.fail('must not rebuild')
     assert session.invoke('rebuild', {})['code'] == 'DOCUMENT_NOT_AUTHORIZED'
+
+
+class PropertyManager:
+    def __init__(self, values):
+        self.values = dict(values)
+        self.calls, self.stuck, self.undeletable = [], set(), set()
+
+    def GetNames(self):
+        return tuple(self.values) or None
+
+    def GetType2(self, name):
+        return 30
+
+    def Get6(self, name, cached, *out):
+        self.calls.append(('get', name, cached))
+        if name not in self.values:
+            return 1, '', '', False, False
+        return 0, self.values[name], self.values[name].replace('"SW-Mass"', '1.5'), True, False
+
+    def Add3(self, name, kind, value, overwrite):
+        self.calls.append(('add', name, kind, value, overwrite))
+        self.values[name] = 'other' if name in self.stuck and value != 'old' else value
+        return 0
+
+    def Delete2(self, name):
+        self.calls.append(('delete', name))
+        if name in self.undeletable:
+            return 2
+        del self.values[name]
+        return 0
+
+
+@pytest.fixture
+def properties(cad):
+    session, app, model = cad
+    managers = {'': PropertyManager({'PartNo': 'old', 'Weight': '"SW-Mass"'}), 'Small': PropertyManager({})}
+    rebuildable(app, model, broken=False)
+    model.Extension = SimpleNamespace(CustomPropertyManager=managers.__getitem__)
+    model.GetConfigurationNames = lambda: ('Default', 'Small')
+    model.GetActiveConfiguration = lambda: SimpleNamespace(Name='Default')
+    return session, model, managers
+
+
+def test_properties_are_read_without_edit_rights(properties):
+    session, model, managers = properties
+    set_rights(session, model, editable=False, opened=True)
+    result = session.invoke('custom_properties', {})
+    assert result['ok'] and result['configuration'] == '' and result['count'] == 2
+    assert result['properties'][1] == {'name': 'Weight', 'value': '"SW-Mass"', 'resolved': '1.5'}
+    for arguments in ({'action': 'set', 'properties': {'A': 'b'}}, {'action': 'delete', 'names': ['PartNo']}):
+        assert session.invoke('custom_properties', arguments)['code'] == 'DOCUMENT_NOT_AUTHORIZED'
+    assert not any(call[0] != 'get' for call in managers[''].calls)
+
+
+def test_properties_are_set_as_text_and_read_back(properties):
+    session, model, managers = properties
+    result = session.invoke('custom_properties', {
+        'action': 'set', 'properties': {'Malzeme': 'Çelik', 'Adet': 4, 'Oran': 2.5, 'Onay': True, 'partno': 'P-1'}})
+    assert result['ok'], result
+    assert managers[''].values == {'PartNo': 'P-1', 'Weight': '"SW-Mass"', 'Malzeme': 'Çelik', 'Adet': '4',
+                                   'Oran': '2.5', 'Onay': 'Yes'}
+    assert ('add', 'Malzeme', 30, 'Çelik', 2) in managers[''].calls
+    assert result['changed'][0] == {'name': 'Malzeme', 'value': 'Çelik', 'previous': None}
+    assert result['changed'][4] == {'name': 'PartNo', 'value': 'P-1', 'previous': 'old'}
+    named = session.invoke('custom_properties', {'action': 'set', 'configuration': 'Small', 'properties': {'A': 'b'}})
+    assert named['ok'] and managers['Small'].values == {'A': 'b'} and ('get', 'A', True) in managers['Small'].calls
+
+
+def test_a_property_that_is_not_retained_restores_the_whole_call(properties):
+    session, model, managers = properties
+    managers[''].stuck.add('Rev')
+    result = session.invoke('custom_properties', {
+        'action': 'set', 'properties': {'PartNo': 'new', 'Malzeme': 'Çelik', 'Rev': 'B'}})
+    assert result['code'] == 'PROPERTY_NOT_RETAINED' and result['rollback'] == {'attempted': True, 'verified': True}
+    assert managers[''].values == {'PartNo': 'old', 'Weight': '"SW-Mass"'}
+
+
+def test_properties_are_deleted_all_or_none(properties):
+    session, model, managers = properties
+    missing = session.invoke('custom_properties', {'action': 'delete', 'names': ['PartNo', 'Nope']})
+    assert missing['code'] == 'PROPERTY_NOT_FOUND' and missing['missing'] == ['Nope']
+    managers[''].undeletable.add('Weight')
+    kept = session.invoke('custom_properties', {'action': 'delete', 'names': ['PartNo', 'Weight']})
+    assert kept['code'] == 'PROPERTY_DELETE_FAILED' and kept['rollback']['verified']
+    assert managers[''].values == {'PartNo': 'old', 'Weight': '"SW-Mass"'}
+    assert session.invoke('custom_properties', {'action': 'delete', 'names': ['partno']})['deleted'] == [
+        {'name': 'PartNo', 'previous': 'old'}]
+
+
+def test_unknown_configuration_is_named(properties):
+    session, model, managers = properties
+    result = session.invoke('custom_properties', {'configuration': 'Huge'})
+    assert result['code'] == 'CONFIGURATION_NOT_FOUND' and result['available'] == ['Default', 'Small']
+
+
+@pytest.mark.parametrize('arguments', [
+    {'action': 'list'}, {'action': 'set'}, {'action': 'set', 'properties': {}}, {'action': 'set', 'properties': {'a': None}},
+    {'action': 'set', 'properties': {'a': '1', 'A': '2'}}, {'action': 'set', 'properties': {' ': '1'}},
+    {'action': 'set', 'properties': {'a': float('nan')}}, {'action': 'set', 'properties': {'a': '1'}, 'names': ['a']},
+    {'action': 'delete'}, {'action': 'delete', 'names': []}, {'action': 'get', 'properties': {'a': '1'}},
+    {'action': 'set', 'properties': {str(i): '' for i in range(65)}}, {'configuration': None}])
+def test_property_arguments_are_checked_before_com(arguments):
+    with pytest.raises(CadError) as caught:
+        d.custom_properties(None, **arguments)
+    assert caught.value.code == 'INVALID_ARGUMENT'

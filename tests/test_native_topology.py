@@ -1,10 +1,11 @@
+import json
 from types import SimpleNamespace as NS
 
 import pytest
 
 from solidworks_mcp_pro.native import binding, topology as api
 from solidworks_mcp_pro.native.errors import CadError
-from test_native_assembly import PartModel, Session, Face
+from test_native_assembly import Component, Face, Feature, PartModel, Session
 
 
 class Edge:
@@ -279,3 +280,125 @@ def test_edge_length_comes_from_the_curve_between_its_parameters():
         GetCurveParams3=lambda: NS(UMinValue=0.5, UMaxValue=1.0),
     )
     assert api.edge_length_mm(edge) == pytest.approx(5)
+
+
+FACES_080 = {
+    "ok": True, "count": 6, "reference_epoch": 1,
+    "faces": [
+        {"id": f"F1_{index}", "index": index, "component": None, "body_index": 1, "surface": "plane",
+         "area_mm2": 100.0, "bounds": {"min_mm": low, "max_mm": high, "approximate": True}, "frame": "model",
+         "reference_epoch": 1, "normal": normal, "center_mm": center}
+        for index, (low, high, normal, center) in enumerate([
+            ([0.0, 0.0, 0.0], [0.0, 10.0, 10.0], [-1.0, 0.0, 0.0], [0.0, 5.0, 5.0]),
+            ([10.0, 0.0, 0.0], [10.0, 10.0, 10.0], [1.0, 0.0, 0.0], [10.0, 5.0, 5.0]),
+            ([0.0, 0.0, 0.0], [10.0, 0.0, 10.0], [0.0, -1.0, 0.0], [5.0, 0.0, 5.0]),
+            ([0.0, 10.0, 0.0], [10.0, 10.0, 10.0], [0.0, 1.0, 0.0], [5.0, 10.0, 5.0]),
+            ([0.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 0.0, -1.0], [5.0, 5.0, 0.0]),
+            ([0.0, 0.0, 10.0], [10.0, 10.0, 10.0], [0.0, 0.0, 1.0], [5.0, 5.0, 10.0]),
+        ], 1)
+    ],
+}
+EDGE_080 = {
+    "id": "E1_1", "index": 1, "type": "line", "length_mm": 10.0,
+    "ends_mm": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], "component": None, "frame": "model",
+    "midpoint_mm": [5.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0],
+}
+
+
+def test_lists_without_new_arguments_equal_the_080_result(session):
+    assert api.list_faces(session) == FACES_080
+    edges = api.list_edges(session)
+    assert list(edges) == ["ok", "count", "edges", "reference_epoch"]
+    assert edges["count"] == 4 and edges["edges"][0] == EDGE_080
+
+
+def test_fields_and_paging_select_rows_and_name_the_next_offset(session):
+    page = api.list_faces(session, fields=["id", "normal"], limit=4)
+    assert page["faces"][0] == {"id": "F1_1", "normal": [-1.0, 0.0, 0.0]}
+    assert (page["count"], page["total"], page["next_offset"]) == (4, 6, 4)
+    rest = api.list_faces(session, limit=4, offset=page["next_offset"])
+    assert [row["index"] for row in rest["faces"]] == [5, 6]
+    assert (rest["count"], rest["total"], rest["next_offset"]) == (2, 6, None)
+    assert api.list_faces(session, offset=9)["faces"] == []
+    edges = api.list_edges(session, min_length_mm=5, fields=["length_mm", "radius_mm"], offset=1)
+    assert edges["edges"] == [{"length_mm": 10.0}] * 2 and edges["total"] == 3
+
+
+@pytest.mark.parametrize("query", [
+    {"fields": ["colour"]}, {"fields": []}, {"fields": "id"}, {"limit": 0}, {"limit": 501}, {"limit": True},
+    {"offset": -1}, {"compact": 1},
+])
+def test_bad_projection_arguments_are_refused(session, query):
+    with pytest.raises(CadError, match="INVALID_ARGUMENT"):
+        api.list_faces(session, **query)
+    with pytest.raises(CadError, match="INVALID_ARGUMENT"):
+        api.list_edges(session, **query)
+
+
+def test_compact_rows_share_what_does_not_change(session):
+    result = api.list_faces(session, compact=True)
+    assert len(json.dumps(result)) <= 1000
+    assert result["common"]["surface"] == "plane" and result["common"]["area_mm2"] == 100
+    assert sorted(result["columns"]) == ["center_mm", "id", "index", "max_mm", "min_mm", "normal"]
+    rebuilt = [{**result["common"], **dict(zip(result["columns"], row))} for row in result["faces"]]
+    assert rebuilt[5]["id"] == "F1_6" and rebuilt[5]["normal"] == [0, 0, 1]
+    assert api.resolve(session, rebuilt[5]["id"]) is session.model.bodies[0].faces[-1]
+
+
+def test_compact_rounds_to_six_decimals_and_marks_missing_keys(session):
+    face = session.model.bodies[0].faces[0]
+    face.GetArea = lambda: 0.0001 / 3
+    face.GetSurface = lambda: NS(IsPlane=lambda: False, IsCylinder=lambda: True,
+                                 CylinderParams=[0, 0, 0, 0, 0, 1, 0.005])
+    result = api.list_faces(session, compact=True, fields=["area_mm2", "radius_mm"])
+    assert result["columns"] == ["area_mm2", "radius_mm"] and result["faces"][:2] == [[33.333333, 5], [100, None]]
+    single = api.list_faces(session, compact=True, fields=["id"], limit=1)
+    assert single["columns"] == ["id"] and single["faces"] == [["F1_1"]] and single["common"] == {}
+
+
+def feature_faces(session, faces, name="Boss"):
+    def find(wanted):
+        if wanted != name:
+            raise CadError("FEATURE_NOT_UNIQUE", wanted)
+        return NS(GetFaces=lambda: faces)
+    session.find_feature = find
+
+
+def test_feature_direction_selects_the_face_of_that_feature(session):
+    faces = session.model.bodies[0].faces
+    feature_faces(session, faces, "Boss: left:1")
+    assert api.resolve(session, "feature:Boss: left:1:+z") is faces[-1]
+    session.model.stamp += 1
+    assert api.resolve(session, "feature:Boss: left:1:-X") is faces[0]
+    assert api.select(session, "feature:Boss: left:1:+y", "face") is faces[3]
+
+
+def test_feature_direction_reports_none_several_and_a_missing_direction(session):
+    feature_faces(session, [Face([0.0, 0.0, 1.0], [0] * 3, [0.01] * 3), Face([0.0, 0.0, 1.0], [0] * 3, [0.02] * 3),
+                            Face([1.0, 0.0, 1e-5], [0] * 3, [0.01] * 3)])
+    for reference, code in (("feature:Boss:-z", "FACE_NOT_FOUND"), ("feature:Boss:+x", "FACE_NOT_FOUND"),
+                            ("feature:Boss:+z", "ENTITY_AMBIGUOUS"), ("feature:Boss", "INVALID_ARGUMENT"),
+                            ("feature:Other:+z", "FEATURE_NOT_UNIQUE")):
+        with pytest.raises(CadError) as caught:
+            api.resolve(session, reference)
+        assert caught.value.code == code, reference
+    with pytest.raises(CadError, match="INVALID_ARGUMENT"):
+        api.resolve(session, "feature:Boss:+z", kind="edge")
+
+
+def test_feature_direction_outline_and_feature_edges_stay_apart(session):
+    face = session.model.bodies[0].faces[-1]
+    feature_faces(session, [face])
+    assert api.resolve_edges(session, "feature:Boss:+z:outline") == face.edges
+    assert api.resolve_edges(session, "feature:Boss") == face.edges
+
+
+def test_feature_direction_inside_a_component_uses_the_part_feature():
+    model = PartModel("a.sldasm", 2)
+    value = Component(model, "A-1")
+    faces = value.child.bodies[0].faces
+    boss = Feature(value.child, "Boss", "Boss")
+    boss.GetFaces = lambda: faces
+    value.child.features = {"Boss": boss}
+    model.components = [value]
+    assert api.resolve(Session(model), "feature:Boss:+z", component="A-1") is faces[-1]

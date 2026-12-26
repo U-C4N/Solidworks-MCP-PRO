@@ -394,8 +394,8 @@ def session(monkeypatch):
     return Session()
 
 
-def test_all_twenty_four_handlers_are_independent_callables():
-    assert len(f.TOOLS) == 24
+def test_all_twenty_six_handlers_are_independent_callables():
+    assert len(f.TOOLS) == 26
     assert all(callable(value) and value.__module__ == f.__name__ for value in f.TOOLS.values())
     text = Path(f.__file__).read_text(encoding="utf-8")
     assert "from solidworks_mcp " not in text and "import solidworks_mcp." not in text
@@ -1034,3 +1034,216 @@ def test_distinct_edges_need_one_key_each_and_keep_their_order(session, monkeypa
 def test_distinct_without_persistent_references_compares_native_identity(session):
     first, second, third = (SimpleNamespace(_oleobj_=value) for value in ("a", "a", "b"))
     assert f._distinct(session.model, [first, second, third]) == [first, third]
+
+
+def test_features_without_new_arguments_equal_the_080_result(session):
+    row = {"type": "Boss", "parent": None, "suppressed": False, "error_code": 0, "warning": False}
+    assert f.list_features(session) == {
+        "ok": True, "count": 2, "features": [{"name": "Boss", **row}, {"name": "Hole", **row}]}
+
+
+def test_features_page_project_compact_and_leave_out_the_template(session):
+    model = session.model
+    for name, kind in (("Front", "RefPlane"), ("Axis1", "RefAxis"), ("Origin", "OriginProfileFeature"),
+                       ("Solids", "SolidBodyFolder"), ("Notes", "DetailCabinet"), ("Sketch1", "ProfileFeature")):
+        model.features.append(Feature(name, model, kind))
+    assert f.list_features(session)["count"] == 8
+    own = f.list_features(session, user_only=True, fields=["name"])
+    assert own["features"] == [{"name": "Boss"}, {"name": "Hole"}, {"name": "Sketch1"}] and own["count"] == 3
+    page = f.list_features(session, user_only=True, compact=True, limit=2)
+    assert page["columns"] == ["name"] and page["features"] == [["Boss"], ["Hole"]]
+    assert page["common"]["type"] == "Boss" and (page["total"], page["next_offset"]) == (3, 2)
+    for bad in ({"user_only": 1}, {"limit": 501}, {"fields": ["id"]}):
+        with pytest.raises(CadError, match="INVALID_ARGUMENT"):
+            f.list_features(session, **bad)
+
+
+def test_rename_feature_reports_both_names(session):
+    assert f.rename_feature(session, "Boss", "Taban") == {
+        "ok": True, "name": "Taban", "previous_name": "Boss", "saved": False}
+    assert session.model.features[0].Name == "Taban"
+
+
+@pytest.mark.parametrize("name,new,code", [
+    ("Boss", "Hole", "FEATURE_NAME_TAKEN"), ("Boss", "hole", "FEATURE_NAME_TAKEN"),
+    ("Boss", "a@b", "INVALID_ARGUMENT"), ("Boss", " ", "INVALID_ARGUMENT"), ("None", "New", "FEATURE_NOT_UNIQUE")])
+def test_rename_refusals_change_nothing(session, name, new, code):
+    with pytest.raises(CadError) as caught:
+        f.rename_feature(session, name, new)
+    assert caught.value.code == code
+    assert [feature.Name for feature in session.model.features] == ["Boss", "Hole"]
+
+
+def test_rename_refuses_a_feature_an_equation_mentions(session):
+    session.model.equations.values.append('"D1@Boss" = 20mm')
+    with pytest.raises(CadError) as caught:
+        f.rename_feature(session, "Boss", "Base")
+    assert caught.value.code == "REFERENCING_EQUATIONS_PRESENT" and session.model.features[0].Name == "Boss"
+    assert f.rename_feature(session, "Hole", "Pocket")["ok"]
+
+
+def test_rename_that_solidworks_ignores_is_an_error(session):
+    class Stubborn(Feature):
+        Name = property(lambda self: "Stuck", lambda self, value: None)
+
+    session.model.features.append(Stubborn("Stuck", session.model))
+    with pytest.raises(CadError) as caught:
+        f.rename_feature(session, "Stuck", "Free")
+    assert caught.value.code == "FEATURE_RENAME_FAILED"
+
+
+class Configurations:
+    """Named configurations with one dimension value each, on top of the fake model."""
+    def __init__(self, session):
+        self.session, self.model = session, session.model
+        self.rows = {"Default": (None, ""), "Small": ("Default", "Küçük")}
+        self.active, self.calls, self.ignore = "Default", [], set()
+        self.values = {"Default": .01, "Small": .01}
+        model = self.model
+        model.GetType = lambda: 1
+        model.GetConfigurationNames = lambda: tuple(self.rows)
+        model.GetConfigurationByName = self.get
+        model.GetActiveConfiguration = lambda: self.get(self.active)
+        model.ShowConfiguration2 = self.show
+        model.DeleteConfiguration2 = self.delete
+        model.ConfigurationManager = SimpleNamespace(AddConfiguration2=self.add)
+        model.dimension.SetSystemValue3 = self.set_value
+        model.dimension.GetSystemValue3 = lambda which, names: [self.values[name] for name in names]
+        session.editable = True
+        session._require_editable = self.require_editable
+
+    def require_editable(self):
+        if not self.session.editable:
+            raise CadError("DOCUMENT_NOT_AUTHORIZED", "no rights")
+        return self.model
+
+    def get(self, name):
+        if name not in self.rows:
+            return None
+        parent, description = self.rows[name]
+        return SimpleNamespace(Name=name, Description=description, GetParent=lambda: self.get(parent))
+
+    def show(self, name):
+        self.calls.append(("show", name))
+        if name in self.ignore:
+            return False
+        self.active = name
+        return True
+
+    def delete(self, name):
+        self.calls.append(("delete", name))
+        if name in self.ignore:
+            return False
+        del self.rows[name]
+        return True
+
+    def add(self, name, comment, alternate, options, parent, description, rebuild):
+        self.calls.append(("add", name, options, parent, description))
+        self.rows[name] = parent or None, description
+        self.values[name] = .01
+        return self.get(name)
+
+    def set_value(self, value, which, names):
+        targets = {1: [self.active], 2: list(self.rows), 3: list(names or [])}[which]
+        self.calls.append(("set", value, which, targets))
+        for name in targets:
+            if name not in self.ignore:
+                self.values[name] = value
+        return 0
+
+
+@pytest.fixture
+def variants(session, monkeypatch):
+    monkeypatch.setattr(f.binding, "array_string", list)
+    return Configurations(session)
+
+
+def refused(code, session, *args, **kwargs):
+    with pytest.raises(CadError) as caught:
+        f.configurations(session, *args, **kwargs)
+    assert caught.value.code == code
+    return caught.value.details
+
+
+def test_configurations_are_listed_without_edit_rights(session, variants):
+    session.editable = False
+    assert f.configurations(session, "list") == {"ok": True, "active": "Default", "count": 2, "configurations": [
+        {"name": "Default", "active": True, "parent": None, "description": ""},
+        {"name": "Small", "active": False, "parent": "Default", "description": "Küçük"}]}
+    for arguments in ({"action": "add", "name": "Big"}, {"action": "activate", "name": "Small"},
+                      {"action": "delete", "name": "Small"},
+                      {"action": "set_dimension", "dimension_name": "D1@Boss", "value_mm": 1}):
+        refused("DOCUMENT_NOT_AUTHORIZED", session, **arguments)
+    assert variants.calls == []
+
+
+def test_added_configuration_is_not_activated(session, variants):
+    result = f.configurations(session, "add", "Large", parent="Default", description="Büyük")
+    assert variants.calls == [("add", "Large", 128, "Default", "Büyük")]
+    assert result["active"] == variants.active == "Default" and result["name"] == "Large"
+    refused("CONFIGURATION_EXISTS", session, "add", "large")
+    refused("CONFIGURATION_NOT_FOUND", session, "add", "Next", parent="Missing")
+
+
+def test_added_configuration_that_became_active_is_taken_back(session, variants):
+    plain = variants.add
+    session.model.ConfigurationManager.AddConfiguration2 = lambda *args: (plain(*args), variants.show(args[0]))[0]
+    result = f.configurations(session, "add", "Large")
+    assert result["active"] == variants.active == "Default"
+
+
+def test_activation_reports_the_previous_one_and_goes_back_on_failure(session, variants):
+    session._topology_cache = {"stale": 1}
+    result = f.configurations(session, "activate", "Small")
+    assert result == {"ok": True, "active": "Small", "previous": "Default", "changed": True, "saved": False}
+    assert session._topology_cache == {}
+    variants.ignore.add("Default")
+    assert refused("CONFIGURATION_ACTIVATION_FAILED", session, "activate", "Default")["rollback"]["verified"]
+    refused("CONFIGURATION_NOT_FOUND", session, "activate", "Missing")
+
+
+def test_only_an_inactive_leaf_configuration_is_deleted(session, variants):
+    refused("CONFIGURATION_ACTIVE", session, "delete", "Default")
+    refused("CONFIGURATION_NOT_FOUND", session, "delete", "Missing")
+    variants.active = "Small"
+    refused("DERIVED_CONFIGURATIONS_PRESENT", session, "delete", "Default")
+    variants.active = "Default"
+    assert f.configurations(session, "delete", "Small")["deleted"] == "Small"
+    assert list(variants.rows) == ["Default"]
+
+
+@pytest.mark.parametrize("scope,names,which,changed", [
+    ("this", None, 1, ["Default"]), ("all", None, 2, ["Default", "Small"]), ("named", ["Small"], 3, ["Small"])])
+def test_dimension_is_set_and_read_back_per_configuration(session, variants, scope, names, which, changed):
+    result = f.configurations(session, "set_dimension", dimension_name="D1@Boss", value_mm=25, scope=scope,
+                              configurations=names)
+    assert variants.calls == [("set", .025, which, changed)]
+    assert result["configurations"] == [{"name": name, "previous": 10., "value": 25.} for name in changed]
+    assert result["unit"] == "mm"
+
+
+def test_a_value_one_configuration_refuses_is_restored_everywhere(session, variants):
+    variants.ignore.add("Small")
+    details = refused("DIMENSION_NOT_RETAINED", session, "set_dimension", dimension_name="D1@Boss", value_mm=25,
+                      scope="all")
+    assert details["rollback"] == {"attempted": True, "verified": True}
+    assert variants.values == {"Default": .01, "Small": .01}
+
+
+def test_a_failed_rebuild_restores_the_dimension(session, variants):
+    session.model.rebuild_results = [False]
+    refused("DIMENSION_POSTCONDITION_FAILED", session, "set_dimension", dimension_name="D1@Boss", value_mm=25)
+    assert variants.values["Default"] == .01
+
+
+@pytest.mark.parametrize("arguments", [
+    {"action": "rename"}, {"action": "add"}, {"action": "list", "name": "x"}, {"action": "activate", "name": 3},
+    {"action": "set_dimension", "dimension_name": "D1@Boss"},
+    {"action": "set_dimension", "dimension_name": "D1@Boss", "value_mm": 1, "scope": "some"},
+    {"action": "set_dimension", "dimension_name": "D1@Boss", "value_mm": 1, "scope": "named"},
+    {"action": "set_dimension", "dimension_name": "D1@Boss", "value_mm": 1, "configurations": ["Small"]},
+    {"action": "delete", "name": "Small", "value_mm": 1}])
+def test_configuration_arguments_are_checked_before_com(arguments):
+    with pytest.raises(CadError) as caught:
+        f.configurations(None, **arguments)
+    assert caught.value.code == "INVALID_ARGUMENT"

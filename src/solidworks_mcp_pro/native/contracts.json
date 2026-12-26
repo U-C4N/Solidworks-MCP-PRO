@@ -603,12 +603,22 @@
       "name": {
         "default": "Hole",
         "type": "string"
+      },
+      "points_mm": {
+        "anyOf": [
+          {
+            "items": {},
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
-      "diameter_mm",
-      "x_mm",
-      "y_mm"
+      "diameter_mm"
     ],
     "type": "object"
   },
@@ -678,14 +688,23 @@
       "from_edges": {
         "default": false,
         "type": "boolean"
+      },
+      "points_mm": {
+        "anyOf": [
+          {
+            "items": {},
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
       "diameter_mm",
-      "face",
-      "x_mm",
-      "y_mm",
-      "z_mm"
+      "face"
     ],
     "type": "object"
   },
@@ -1530,7 +1549,49 @@
     "type": "object"
   },
   "list_features": {
-    "properties": {},
+    "properties": {
+      "compact": {
+        "default": false,
+        "type": "boolean"
+      },
+      "user_only": {
+        "default": false,
+        "type": "boolean"
+      },
+      "fields": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "limit": {
+        "anyOf": [
+          {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "offset": {
+        "default": 0,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
     "type": "object"
   },
   "delete_feature": {
@@ -1778,6 +1839,43 @@
           }
         ],
         "default": null
+      },
+      "fields": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "limit": {
+        "anyOf": [
+          {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "offset": {
+        "default": 0,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "compact": {
+        "default": false,
+        "type": "boolean"
       }
     },
     "type": "object"
@@ -1828,6 +1926,43 @@
           }
         ],
         "default": null
+      },
+      "fields": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "limit": {
+        "anyOf": [
+          {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "offset": {
+        "default": 0,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "compact": {
+        "default": false,
+        "type": "boolean"
       }
     },
     "type": "object"
@@ -2298,6 +2433,280 @@
   },
   "get_assembly_bounding_box": {
     "properties": {},
+    "type": "object"
+  },
+  "cut_revolve": {
+    "properties": {
+      "profile_mm": {
+        "items": {},
+        "type": "array"
+      },
+      "angle_deg": {
+        "default": 360.0,
+        "type": "number"
+      },
+      "name": {
+        "default": "RevolveCut",
+        "type": "string"
+      },
+      "corner_radii_mm": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "items": {},
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "axis_mm": {
+        "anyOf": [
+          {
+            "items": {},
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "profile_mm"
+    ],
+    "type": "object"
+  },
+  "rename_feature": {
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "new_name": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "new_name"
+    ],
+    "type": "object"
+  },
+  "custom_properties": {
+    "properties": {
+      "action": {
+        "default": "get",
+        "enum": [
+          "get",
+          "set",
+          "delete"
+        ],
+        "type": "string"
+      },
+      "configuration": {
+        "default": "",
+        "type": "string"
+      },
+      "properties": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            },
+            "maxProperties": 64,
+            "minProperties": 1,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "names": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "type": "object"
+  },
+  "configurations": {
+    "properties": {
+      "action": {
+        "default": "list",
+        "enum": [
+          "list",
+          "add",
+          "activate",
+          "delete",
+          "set_dimension"
+        ],
+        "type": "string"
+      },
+      "name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "parent": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "description": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "dimension_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "value_mm": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "scope": {
+        "default": "this",
+        "enum": [
+          "this",
+          "all",
+          "named"
+        ],
+        "type": "string"
+      },
+      "configurations": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "type": "object"
+  },
+  "measure": {
+    "properties": {
+      "a": {
+        "type": "string"
+      },
+      "b": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "a"
+    ],
+    "type": "object"
+  },
+  "bom": {
+    "properties": {
+      "level": {
+        "default": "parts",
+        "enum": [
+          "parts",
+          "top"
+        ],
+        "type": "string"
+      },
+      "properties": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
     "type": "object"
   }
 }

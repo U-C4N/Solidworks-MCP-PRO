@@ -8,6 +8,7 @@ to the referenced part; assembly transforms are returned separately.
 from __future__ import annotations
 
 import math
+import re
 
 from . import binding
 from .errors import CadError
@@ -22,6 +23,37 @@ AXES = {
     "+z": (0, 0, 1),
     "-z": (0, 0, -1),
 }
+_FEATURE_OUTLINE = re.compile(r":[+-][xyz]:outline$", re.I)
+MAX_ROWS = 500
+FACE_FIELDS = (
+    "id",
+    "index",
+    "component",
+    "body_index",
+    "surface",
+    "area_mm2",
+    "bounds",
+    "frame",
+    "reference_epoch",
+    "normal",
+    "center_mm",
+    "radius_mm",
+)
+EDGE_FIELDS = (
+    "id",
+    "index",
+    "type",
+    "length_mm",
+    "ends_mm",
+    "component",
+    "frame",
+    "midpoint_mm",
+    "direction",
+    "center_mm",
+    "axis",
+    "radius_mm",
+    "region_filter_bounds",
+)
 ALIASES = {"right": "+x", "left": "-x", "top": "+y", "bottom": "-y", "front": "+z", "back": "-z"}
 
 
@@ -410,6 +442,59 @@ def outermost_faces(session, reference) -> list:
     return [tokens[v["id"]][2] for v in records]
 
 
+def _component_feature(session, component_name, name):
+    """(component, feature) of a feature that belongs to the part of one component."""
+    from .session import feature_walk
+
+    comp = component(session, component_name)
+    child = binding.wrap(comp.GetModelDoc2(), "IModelDoc2")
+    if child is None:
+        raise CadError("COMPONENT_NOT_RESOLVED", f"Component {component_name!r} has unavailable geometry.")
+    matches = [feature for feature in feature_walk(child) if str(feature.Name) == name]
+    if len(matches) != 1:
+        raise CadError(
+            "FEATURE_NOT_UNIQUE",
+            f"Expected one feature named {name!r} in {component_name!r}; found {len(matches)}.",
+        )
+    return comp, matches[0]
+
+
+def _feature_face(session, reference, component_name=None, point_mm=None):
+    """The planar face feature:<name>:<direction> stands for; it survives model changes."""
+    name, _, direction = reference.partition(":")[2].rpartition(":")
+    direction = direction.lower()
+    if not name or direction not in AXES:
+        raise CadError(
+            "INVALID_ARGUMENT", "Use feature:<feature name>:<direction> with +x, -x, +y, -y, +z or -z."
+        )
+    comp, feature = (
+        (None, session.find_feature(name))
+        if component_name is None
+        else _component_feature(session, component_name, name)
+    )
+    matches = []
+    for raw in items(feature.GetFaces(), "feature faces"):
+        face = binding.wrap(raw, "IFace2")
+        normal = getattr(face, "Normal", None)
+        if not isinstance(normal, (list, tuple)) or len(normal) != 3:
+            continue
+        if math.dist(vector(normal, "face normal"), AXES[direction]) > 1e-6:
+            continue
+        if binding.wrap(face.GetSurface(), "ISurface").IsPlane():
+            matches.append(_context(comp, face, "IFace2"))
+    if point_mm is not None:
+        point = vector(point_mm)
+        tolerance = float(getattr(session, "selection_tolerance_mm", 0.05))
+        matches = [face for face in matches if _closest(face, point) <= tolerance]
+    if len(matches) != 1:
+        raise CadError(
+            "ENTITY_AMBIGUOUS" if matches else "FACE_NOT_FOUND",
+            f"Expected one planar face of {name!r} pointing {direction}; found {len(matches)}."
+            + (" Use a face ID from list_faces." if matches else ""),
+        )
+    return matches[0]
+
+
 def resolve(session, reference, kind="face", component=None, point_mm=None):
     if kind not in {"face", "edge"}:
         raise CadError("INVALID_ARGUMENT", "Only face or edge references are supported.")
@@ -431,6 +516,10 @@ def resolve(session, reference, kind="face", component=None, point_mm=None):
         if token[0] != kind or component is not None and token[1] != component:
             raise CadError("ENTITY_SCOPE_MISMATCH", "Entity ID belongs to another type or component.")
         return token[2]
+    if isinstance(reference, str) and reference.startswith("feature:"):
+        if kind != "face":
+            raise CadError("INVALID_ARGUMENT", "feature:<name>:<direction> selects a face, not an edge.")
+        return _feature_face(session, reference, component, point_mm)
     records = (
         face_records(session, component) if kind == "face" else edge_records(session, component=component)
     )
@@ -483,7 +572,7 @@ def select(session, reference, kind, append=False, mark=0, component=None, point
 
 
 def resolve_edges(session, edges=None, **filters):
-    if isinstance(edges, str) and edges.startswith("feature:"):
+    if isinstance(edges, str) and edges.startswith("feature:") and not _FEATURE_OUTLINE.search(edges):
         filters["feature"] = edges.split(":", 1)[1]
         edges = "all"
     if isinstance(edges, str) and edges.endswith(":outline"):
@@ -543,14 +632,88 @@ def resolve_edges(session, edges=None, **filters):
     return [cache["tokens"][v["id"]][2] for v in chosen]
 
 
-def list_faces(session, component=None):
-    faces = face_records(session, component)
-    return {"ok": True, "count": len(faces), "faces": faces, "reference_epoch": _cache(session)["epoch"]}
+def check_rows(known, fields, limit, offset, compact):
+    """Refuse bad list options before the model is read."""
+    if fields is not None and (
+        not isinstance(fields, (list, tuple)) or not fields or any(v not in known for v in fields)
+    ):
+        raise CadError("INVALID_ARGUMENT", "fields must list some of: " + ", ".join(known) + ".")
+    if limit is not None and (type(limit) is not int or not 1 <= limit <= MAX_ROWS):
+        raise CadError("INVALID_ARGUMENT", f"limit must be an integer from 1 to {MAX_ROWS}.")
+    if type(offset) is not int or offset < 0:
+        raise CadError("INVALID_ARGUMENT", "offset must be a nonnegative integer.")
+    if type(compact) is not bool:
+        raise CadError("INVALID_ARGUMENT", "compact must be boolean.")
 
 
-def list_edges(session, face=None, feature=None, within_mm=None, min_length_mm=None):
+def _rounded(value):
+    if isinstance(value, float):
+        value = round(value, 6)
+        return int(value) if value.is_integer() else value
+    if isinstance(value, (list, tuple)):
+        return [_rounded(v) for v in value]
+    return value
+
+
+def _compact(rows) -> dict:
+    """Keys whose value never changes once, the others as one array per row."""
+    # The nested bounds would repeat their own keys in every row.
+    flat = [
+        {key: _rounded(value) for key, value in {**row, **row.get("bounds", {})}.items() if key != "bounds"}
+        for row in rows
+    ]
+    keys = list(dict.fromkeys(key for row in flat for key in row))
+    common = {}
+    if len(flat) > 1:
+        common = {
+            key: flat[0][key]
+            for key in keys
+            if all(key in row and row[key] == flat[0][key] for row in flat)
+        }
+    columns = [key for key in keys if key not in common]
+    return {"common": common, "columns": columns, "rows": [[row.get(key) for key in columns] for row in flat]}
+
+
+def row_result(label, rows, fields=None, limit=None, offset=0, compact=False) -> dict:
+    """A list result; paging and projection keys appear only when they were asked for."""
+    total = len(rows)
+    paged = limit is not None or offset > 0
+    if paged:
+        rows = rows[offset : None if limit is None else offset + limit]
+    result = {"ok": True, "count": len(rows)}
+    if paged:
+        end = offset + len(rows)
+        result.update(total=total, next_offset=end if end < total else None)
+    if fields is not None:
+        rows = [{key: row[key] for key in fields if key in row} for row in rows]
+    if compact:
+        short = _compact(rows)
+        rows = short.pop("rows")
+        result.update(short)
+    return {**result, label: rows}
+
+
+def list_faces(session, component=None, fields=None, limit=None, offset=0, compact=False):
+    check_rows(FACE_FIELDS, fields, limit, offset, compact)
+    result = row_result("faces", face_records(session, component), fields, limit, offset, compact)
+    return {**result, "reference_epoch": _cache(session)["epoch"]}
+
+
+def list_edges(
+    session,
+    face=None,
+    feature=None,
+    within_mm=None,
+    min_length_mm=None,
+    fields=None,
+    limit=None,
+    offset=0,
+    compact=False,
+):
+    check_rows(EDGE_FIELDS, fields, limit, offset, compact)
     edges = edge_records(session, face, feature, within_mm, min_length_mm)
-    return {"ok": True, "count": len(edges), "edges": edges, "reference_epoch": _cache(session)["epoch"]}
+    result = row_result("edges", edges, fields, limit, offset, compact)
+    return {**result, "reference_epoch": _cache(session)["epoch"]}
 
 
 TOOLS = {"list_faces": list_faces, "list_edges": list_edges}

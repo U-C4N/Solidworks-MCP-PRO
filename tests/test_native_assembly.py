@@ -309,8 +309,8 @@ def session(tmp_path):
     return Session(model)
 
 
-def test_registry_has_all_fifteen_assembly_and_measurement_tools():
-    assert len(api.TOOLS) == 15
+def test_registry_has_all_seventeen_assembly_and_measurement_tools():
+    assert len(api.TOOLS) == 17
     assert all(callable(value) for value in api.TOOLS.values())
 
 
@@ -828,3 +828,160 @@ def test_mass_properties_create_one_native_property_object(session):
     values = api.get_mass_properties(Session(model))["mass_properties"]
     assert values["surface_area_mm2"] == pytest.approx(600) and values["center_of_mass_mm"] == [5, 5, 5]
     assert len(made) == 1
+
+
+class Measure:
+    """IMeasure reports -1 for everything it could not measure; lengths are metres."""
+
+    def __init__(self, ok=True, **values):
+        self.ok, self.values, self.entities = ok, values, []
+
+    def Calculate(self, entities):
+        self.entities.append(entities)
+        return self.ok
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self.values.get(name, False if name.startswith("Is") else -1.0)
+
+
+@pytest.fixture
+def measuring(monkeypatch):
+    from solidworks_mcp_pro.native.session import NativeSession
+    from test_independent_session import Selection
+    from test_native_topology import Edge
+
+    model = PartModel()
+    model.SelectionManager = Selection()
+    model.SelectionManager.CreateSelectData = lambda: NS(Mark=0)
+    model.ClearSelection2 = lambda value: model.SelectionManager.items.clear()
+    model.bodies[0].GetEdges = lambda: [Edge([0.0, 0.0, 0.0], [0.01, 0.0, 0.0])]
+    session = NativeSession(NS(ActiveDoc=model, RevisionNumber=lambda: "34"))
+    session._preferences_checked = True
+
+    def using(**values):
+        measure = Measure(**values)
+        model.Extension.CreateMeasure = lambda: measure
+        return measure
+
+    return session, model, using
+
+
+def test_measure_returns_only_what_was_measured_in_public_units(measuring):
+    session, model, using = measuring
+    mine = (object(), 4)
+    model.SelectionManager.items.append(mine)
+    measure = using(Distance=0.01, NormalDistance=0.01, Angle=math.pi / 2, IsPerpendicular=True)
+    result = session.invoke("measure", {"a": "+x", "b": "+z"})
+    assert result["ok"], result
+    values = {key: value for key, value in result.items() if not key.startswith("native_")}
+    assert values == {"ok": True, "distance_mm": pytest.approx(10), "normal_distance_mm": pytest.approx(10),
+                      "angle_deg": pytest.approx(90), "parallel": False, "perpendicular": True}
+    faces = model.bodies[0].faces
+    assert faces[1].selected == [(False, 0)] and faces[-1].selected == [(True, 0)]
+    assert measure.entities == [None] and model.SelectionManager.items == [mine]
+
+
+def test_measure_one_face_or_one_edge(measuring):
+    session, model, using = measuring
+    using(Area=0.0001, Perimeter=0.04)
+    face = session.invoke("measure", {"a": "+z"})
+    assert face["area_mm2"] == pytest.approx(100) and face["perimeter_mm"] == pytest.approx(40)
+    assert "distance_mm" not in face and "parallel" not in face
+    using(Length=0.01)
+    edge = session.list_edges()["edges"][0]["id"]
+    assert session.invoke("measure", {"a": edge})["length_mm"] == pytest.approx(10)
+
+
+@pytest.mark.parametrize("values", [{"ok": False}, {}])
+def test_measure_without_a_quantity_fails_and_restores_the_selection(measuring, values):
+    session, model, using = measuring
+    mine = (object(), 4)
+    model.SelectionManager.items.append(mine)
+    using(**values)
+    result = session.invoke("measure", {"a": "+z"})
+    assert result["code"] == "MEASUREMENT_UNAVAILABLE" and model.SelectionManager.items == [mine]
+
+
+def test_measure_reports_a_selection_it_could_not_restore(measuring):
+    session, model, using = measuring
+    model.SelectionManager.items.append((object(), 4))
+    model.SelectionManager.reject_add = True
+    using(Area=0.0001)
+    result = session.invoke("measure", {"a": "+z"})
+    assert result["ok"] and result["warnings"] == ["selection_not_restored"]
+
+
+@pytest.fixture
+def product(tmp_path):
+    """Two bolts, a bolt in another configuration, a subassembly with one bolt, and three that do not count."""
+    model = PartModel(tmp_path / "product.sldasm", 2)
+
+    def make(name, path, configuration="Default", **state):
+        value = Component(model, name, tmp_path / path)
+        value.ReferencedConfiguration = configuration
+        value.state = state.get("state", 2)
+        value.IsEnvelope = lambda: state.get("envelope", False)
+        value.ExcludeFromBOM = state.get("excluded", False)
+        tables = {"": {"PartNo": "B-1", "Malzeme": "Çelik"}, "M8": {"PartNo": "B-8"}}
+        value.child.Extension.CustomPropertyManager = lambda config: NS(
+            Get6=lambda key, cached, *out: (0, tables[config][key], tables[config][key], True, False)
+            if key in tables.get(config, {}) else (1, "", "", False, False))
+        return value
+
+    top = [make("bolt-1", "bolt.sldprt"), make("bolt-2", "bolt.sldprt"), make("bolt-3", "bolt.sldprt", "M8"),
+           make("sub-1", "sub.sldasm"), make("ghost-1", "ghost.sldprt", state=0),
+           make("env-1", "env.sldprt", envelope=True), make("jig-1", "jig.sldasm", excluded=True)]
+    inner = [make("sub-1/bolt-1", "bolt.sldprt"), make("jig-1/pin-1", "pin.sldprt")]
+    model.GetComponents = lambda only_top: top if only_top else top + inner
+    return Session(model), tmp_path
+
+
+def test_bom_groups_parts_by_file_and_configuration(product):
+    session, folder = product
+    result = api.bom(session)
+    assert [(row["item"], row["name"], row["configuration"], row["quantity"]) for row in result["rows"]] == [
+        (1, "bolt", "Default", 3), (2, "bolt", "M8", 1)]
+    assert result["rows"][0]["file"] == str(folder / "bolt.sldprt") and result["skipped"] == 4
+    top = api.bom(session, level="top")
+    assert [(row["name"], row["quantity"]) for row in top["rows"]] == [("bolt", 2), ("bolt", 1), ("sub", 1)]
+    assert top["skipped"] == 3 and "path" not in top
+
+
+def test_bom_writes_a_csv_that_excel_reads(product):
+    import csv
+
+    session, folder = product
+    target = folder / "çıktı" / "parts.csv"
+    result = api.bom(session, properties=["PartNo", "Malzeme", "Rev"], path=str(target))
+    assert result["rows"][1]["properties"] == {"PartNo": "B-8", "Malzeme": "Çelik", "Rev": None}
+    assert target.read_bytes().startswith(b"\xef\xbb\xbf") and result["file"]["path"] == str(target)
+    rows = list(csv.reader(target.read_text(encoding="utf-8-sig").splitlines()))
+    assert rows[0] == ["item", "name", "file", "configuration", "quantity", "PartNo", "Malzeme", "Rev"]
+    assert rows[2] == ["2", "bolt", str(folder / "bolt.sldprt"), "M8", "1", "B-8", "Çelik", ""]
+
+
+def test_bom_names_lightweight_components_whose_properties_are_unread(product):
+    session, _ = product
+    for value in session.model.GetComponents(False):
+        value.GetModelDoc2 = lambda: None
+    result = api.bom(session, properties=["PartNo"])
+    assert result["rows"][0]["properties"] == {"PartNo": None}
+    assert result["warnings"] and "bolt" in result["warnings"][0]
+    assert "warnings" not in api.bom(session)
+
+
+@pytest.mark.parametrize("arguments", [
+    {"level": "indented"}, {"properties": []}, {"properties": ["a", "a"]}, {"properties": [3]}, {"properties": "PartNo"}])
+def test_bom_arguments_are_checked_before_com(arguments):
+    with pytest.raises(CadError, match="INVALID_ARGUMENT"):
+        api.bom(None, **arguments)
+
+
+def test_bom_needs_an_assembly_and_a_csv_path(product):
+    session, folder = product
+    with pytest.raises(CadError, match="ASSEMBLY_REQUIRED"):
+        api.bom(Session(PartModel()))
+    with pytest.raises(CadError, match="INVALID_PATH"):
+        api.bom(session, path=str(folder / "parts.xlsx"))

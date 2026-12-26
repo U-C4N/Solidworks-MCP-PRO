@@ -1,4 +1,4 @@
-"""Client-facing descriptions of the 88 native tools and their input fields.
+"""Client-facing descriptions of the native tools and their input fields.
 
 Each text was written from the handler in documents.py, geometry.py,
 features.py, assembly.py, topology.py or mesh.py. Public lengths are mm,
@@ -76,6 +76,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "part's view (source_view_changed). Fails with SAVED_PART_REQUIRED, DRAWING_FORMAT_UNSUPPORTED or "
         "DRAWING_ISOMETRIC_UNAVAILABLE."),
 
+    "custom_properties": (
+        "Reads, sets or deletes custom properties of the file or of one configuration. action=get returns text and "
+        "evaluated text and needs no edit rights. set stores each value as text (true as Yes) and reads it back; "
+        "delete refuses the whole call when a name is missing. A failed write restores the old values. Fails with "
+        "PROPERTY_NOT_FOUND, PROPERTY_NOT_RETAINED, CONFIGURATION_NOT_FOUND or DOCUMENT_NOT_AUTHORIZED."),
+
     # geometry.py
     "add_box": (
         "Adds a block: a width_mm by height_mm rectangle sketched on the Front plane (XY) from the origin, extruded "
@@ -104,6 +110,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Revolves a closed 2D profile drawn on the Front plane (mm) by angle_deg (up to 360 degrees) about axis_mm, "
         "by default the Y axis. Changes the active part (edit rights needed). Fails with PROFILE_CROSSES_AXIS, "
         "INVALID_ARGUMENT or RADIUS_TOO_LARGE."),
+    "cut_revolve": (
+        "Removes material by revolving a closed 2D profile on the Front plane (mm) by angle_deg about axis_mm, by "
+        "default the Y axis: grooves, O-ring seats, undercuts. Changes the active part (edit rights needed). Fails "
+        "with CUT_REMOVED_NOTHING when the volume does not fall, NO_SOLID_GEOMETRY, PROFILE_CROSSES_AXIS or "
+        "INVALID_ARGUMENT."),
     "add_swept_pipe": (
         "Sweeps a solid round rod of diameter_mm along a 3D polyline path in mm, with circular bends of "
         "bend_radius_mm at its corners or a smooth spline path. Changes the active part (edit rights needed). Fails "
@@ -139,7 +150,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "active part (edit rights needed). Fails with INVALID_RIB_DIRECTION, RIB_BODY_AMBIGUOUS or "
         "RIB_CREATION_FAILED."),
     "add_hole": (
-        "Cuts a round through-all hole of diameter_mm at model (x_mm, y_mm) into the outermost face pointing +Z. "
+        "Cuts a round through-all hole of diameter_mm at model (x_mm, y_mm) into the outermost face pointing +Z, or "
+        "up to 64 equal holes in one sketch and one cut through points_mm; give exactly one of the two. "
         "Changes the active part (edit rights needed). Fails with ENTITY_NOT_FOUND, PLANAR_FACE_REQUIRED or "
         "POINT_OUTSIDE_FACE."),
     "add_counterbore_hole": (
@@ -149,7 +161,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "clearance, or POINT_OUTSIDE_FACE."),
     "add_hole_on_face": (
         "Cuts a round hole of diameter_mm into a planar face at the model point (x_mm, y_mm, z_mm), through all or "
-        "depth_mm deep; from_edges=true dimensions its centre to two straight edges of the face. Changes the active "
+        "depth_mm deep; from_edges=true dimensions its centre to two straight edges of the face. points_mm cuts up "
+        "to 64 equal holes in one feature instead of the single point. Changes the active "
         "part (edit rights needed). Fails with PLANAR_FACE_REQUIRED, POINT_OUTSIDE_FACE or ENTITY_NOT_FOUND."),
     "add_hole_wizard": (
         "Adds an ISO Hole Wizard hole (clearance, counterbore, countersink or tapped) of an installed size "
@@ -258,7 +271,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "SKETCH_REQUIRED."),
     "list_features": (
         "Lists the feature tree of the active document, subfeatures included, with name, type, parent, suppression "
-        "state and native error code. Read-only."),
+        "state and native error code. user_only leaves out folders, planes, axes and the origin; compact, fields, "
+        "limit and offset shorten the answer. Read-only."),
+    "rename_feature": (
+        "Renames a feature and reads the name back; dimensions such as D1@<name> follow the new name. Changes the "
+        "active document (edit rights needed). Fails with FEATURE_NOT_UNIQUE, FEATURE_NAME_TAKEN or "
+        "REFERENCING_EQUATIONS_PRESENT when an equation mentions the feature."),
+    "configurations": (
+        "Lists, adds, activates or deletes configurations, or sets one driving dimension in this, all or named "
+        "configurations and reads each value back. list needs no edit rights; add does not activate the new one; "
+        "a failed write is undone. Fails with CONFIGURATION_EXISTS, CONFIGURATION_NOT_FOUND, CONFIGURATION_ACTIVE, "
+        "DERIVED_CONFIGURATIONS_PRESENT, DIMENSION_NOT_RETAINED or DOCUMENT_NOT_AUTHORIZED."),
     "delete_feature": (
         "Deletes a feature by exact name, with its absorbed sketches unless with_absorbed=false. Run dry_run=true "
         "first to see its child features, absorbed sketches and the equations that use it; deleting children or "
@@ -352,6 +375,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Measures the minimum distance in mm from part component component_a to exactly one target: another part "
         "component, a point or an infinite axis, with both closest points. Read-only; nothing is inserted. Fails "
         "with INVALID_ARGUMENT, COMPONENT_NOT_FOUND or DISTANCE_SCOPE_UNSUPPORTED."),
+    "measure": (
+        "Measures one face or edge, or the relation of two, and returns only what SOLIDWORKS could measure: "
+        "distance, normal and centre distance, length, perimeter, radius and diameter in mm, area in mm2, angle in "
+        "degrees. The user's selection is restored. Read-only; fails with ENTITY_NOT_FOUND, STALE_ENTITY_REFERENCE "
+        "or MEASUREMENT_UNAVAILABLE."),
+    "bom": (
+        "Counts the components of the active assembly by file and configuration: every part, or the first level "
+        "only. Suppressed, envelope and excluded components are left out and counted as skipped. Optionally adds "
+        "custom properties and writes a UTF-8 .csv; the assembly is not changed. Fails with ASSEMBLY_REQUIRED, "
+        "INVALID_PATH or OUTPUT_EXISTS."),
     "check_motion": (
         "Steps a driving dimension of the active assembly through values (mm or degrees), checks interference and "
         "optional minimum distances at each one, then restores the dimension and component positions; only the "
@@ -365,10 +398,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "list_faces": (
         "Lists the faces of the active document, or of one assembly component in its own frame, with ID, index, "
         "surface type, area in mm2, bounds, centre and normal, and radius in mm for cylinders; IDs expire when the "
-        "model changes. Read-only; fails with COMPONENT_NOT_RESOLVED or TOPOLOGY_LIMIT."),
+        "model changes. compact, fields, limit and offset shorten the answer. Read-only; fails with COMPONENT_NOT_RESOLVED or TOPOLOGY_LIMIT."),
     "list_edges": (
         "Lists edges with ID, type (line, circle, other), length, ends and midpoint in mm, plus centre, axis and "
         "radius for circles; filter by face, feature, a box or a minimum length. IDs expire when the model changes. "
+        "compact, fields, limit and offset shorten the answer. "
         "Read-only; fails with ENTITY_NOT_FOUND or INVALID_ARGUMENT."),
 
     # mesh.py
@@ -389,7 +423,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
 
 
 _FACE = ("Face reference: an ID or #index from list_faces, or a direction alias (+x, -x, +y, -y, +z, -z, front, "
-         "back, top, bottom, right, left) for the outermost face pointing that way.")
+         "back, top, bottom, right, left) for the outermost face pointing that way, or feature:<name>:<+x|-x|+y|"
+         "-y|+z|-z> for the planar face of that feature, which stays valid after model changes.")
 _PLANE = "Plane: front (XY), top (XZ), right (YZ), or the exact name of a plane feature."
 _EDGES = ("Edge selector: all, x, y, z, vertical, horizontal, feature:<name>, <face>:outline, or comma-separated "
           "edge IDs or indexes from list_edges.")
@@ -452,6 +487,11 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "feature_name": "Exact name of the feature to repeat; null uses the last solid feature.",
     "count": "Total number of instances, the original included: 2 to 10000.",
     "distance_mm": "Distance in mm.",
+    "limit": "Return at most this many rows, 1 to 500, and add total and next_offset; null returns all.",
+    "offset": "Skip this many rows; pass next_offset to get the next page.",
+    "compact": ("true returns values that are the same in every row once under common, and each row as an array in "
+                "the order of columns, rounded to 6 decimals."),
+    "properties": "Custom property names to add to each row, 1 to 32; null for none.",
 
     # documents.py
     "activate_document.title": "Exact title of an open document, as list_documents shows it.",
@@ -481,6 +521,11 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "screenshot.from_dir": "Direction [x, y, z] from the model toward the camera; overrides view when given.",
     "make_drawing.path": "Absolute output path: .slddrw (default, editable) or .pdf; ~ and %VAR% are expanded.",
 
+    "custom_properties.action": "get, set or delete.",
+    "custom_properties.configuration": "Exact configuration name; empty for the properties of the file itself.",
+    "custom_properties.properties": "For set: 1 to 64 names with text, number or boolean values.",
+    "custom_properties.names": "For delete: 1 to 64 property names.",
+
     # geometry.py
     "add_box.width_mm": "Block size along X in mm.",
     "add_box.height_mm": "Block size along Y in mm.",
@@ -501,6 +546,10 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
                                         "one side of the axis."),
     "add_revolved_profile.angle_deg": "Revolve angle in degrees, above 0 and up to 360.",
     "add_revolved_profile.axis_mm": "Axis as two [x, y] points in mm on the Front plane; null uses the Y axis.",
+    "cut_revolve.profile_mm": ("Closed profile vertices [x, y] in mm on the Front plane; it must stay on one side "
+                               "of the axis and reach into the solid."),
+    "cut_revolve.angle_deg": "Revolve angle in degrees, above 0 and up to 360.",
+    "cut_revolve.axis_mm": "Axis as two [x, y] points in mm on the Front plane; null uses the Y axis.",
     "add_swept_pipe.diameter_mm": "Rod diameter in mm.",
     "add_swept_pipe.smooth": "true runs a smooth spline through the path points; it cannot be combined with bend_radius_mm.",
     "add_swept_profile.profile_mm": ("Closed profile vertices [x, y] in mm on the plane normal to the first path "
@@ -525,10 +574,12 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "add_rib.thickness_mm": "Rib thickness in mm.",
     "add_rib.z_mm": "Height in mm of the plane, parallel to Front, that holds the rib's free edge.",
     "add_hole.diameter_mm": "Hole diameter in mm.",
+    "add_hole.points_mm": "1 to 64 hole centres [x, y] in model mm, instead of x_mm and y_mm.",
     "add_counterbore_hole.clearance_diameter_mm": "Through-hole diameter in mm.",
     "add_counterbore_hole.cbore_diameter_mm": "Counterbore diameter in mm; larger than the clearance diameter.",
     "add_counterbore_hole.cbore_depth_mm": "Counterbore depth in mm.",
     "add_hole_on_face.diameter_mm": "Hole diameter in mm.",
+    "add_hole_on_face.points_mm": "1 to 64 hole centres [x, y, z] in model mm, instead of x_mm, y_mm and z_mm.",
     "add_hole_wizard.kind": "Hole type: clearance, counterbore, countersink or tapped.",
     "add_hole_wizard.size": "Installed ISO hole-table size: M6 for clearance holes, M6x1.0 for tapped holes.",
     "add_hole_wizard.depth_mm": "Hole depth in mm; null makes a through hole.",
@@ -596,6 +647,18 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "add_shell.open_face": "Face reference to remove, a list of them, or none for a closed hollow shell.",
     "set_dimension.value_mm": "New value: mm for a linear dimension, degrees for an angular one.",
     "list_dimensions.contains": "Case-insensitive text matched against dimension and feature names; null lists all.",
+    "list_features.user_only": "true leaves out folders, planes, axes and the origin.",
+    "list_features.fields": "Row keys to return: name, type, parent, suppressed, error_code, warning; null for all.",
+    "rename_feature.name": "Exact current feature name.",
+    "rename_feature.new_name": "New name, not used by another feature; no @ or double quote.",
+    "configurations.action": "list, add, activate, delete or set_dimension.",
+    "configurations.name": "Configuration to add, activate or delete.",
+    "configurations.parent": "For add: configuration to derive the new one from; null for a top-level one.",
+    "configurations.description": "For add: description text.",
+    "configurations.dimension_name": "For set_dimension: exact dimension name from list_dimensions.",
+    "configurations.value_mm": "For set_dimension: mm for a linear dimension, degrees for an angular one.",
+    "configurations.scope": "For set_dimension: this (active), all or named configurations.",
+    "configurations.configurations": "Configuration names for scope=named.",
     "read_sketch.name": "Exact name of the sketch feature.",
     "delete_feature.name": "Exact name of the feature to delete.",
     "delete_feature.with_children": "true also deletes features that depend on it.",
@@ -651,6 +714,11 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "measure_distance.component_b": "Exact name of a second part component instance; or give point_mm or axis_mm.",
     "measure_distance.point_mm": "Target point [x, y, z] in mm in assembly coordinates.",
     "measure_distance.axis_mm": "Target infinite line through two points [[x, y, z], [x, y, z]] in mm.",
+    "measure.a": ("Face or edge: an edge ID from list_edges, or a face reference (ID, #index, +x to -z, or "
+                  "feature:<name>:<direction>)."),
+    "measure.b": "Second face or edge to measure against, given like a; null measures a alone.",
+    "bom.level": "parts counts every part at any depth; top counts first-level components only.",
+    "bom.path": "Absolute .csv path to write; null writes no file; ~ and %VAR% are expanded.",
     "check_motion.dimension_name": "Exact driving dimension name to step through values.",
     "check_motion.distances": ("Distance checks at each sample: [component_a, component_b] pairs, or objects with "
                                "component_a, one of component_b, point_mm or axis_mm, and an optional min_mm."),
@@ -658,6 +726,10 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     # topology.py
     "list_faces.component": ("Component instance name; its faces are listed in its own frame. null lists the active "
                              "part or all assembly bodies."),
+    "list_faces.fields": ("Row keys to return, such as id, surface, area_mm2, normal, center_mm, radius_mm, bounds; "
+                          "null for all."),
+    "list_edges.fields": ("Row keys to return, such as id, type, length_mm, ends_mm, midpoint_mm, direction, "
+                          "radius_mm; null for all."),
     "list_edges.face": "Only edges of this face reference; null for all.",
     "list_edges.feature": "Only edges of faces made by this exact feature; null for all.",
     "list_edges.within_mm": "Only edges inside the box [[xmin, ymin, zmin], [xmax, ymax, zmax]] in mm; null for any.",

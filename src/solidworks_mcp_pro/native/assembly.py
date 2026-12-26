@@ -6,12 +6,15 @@ targets; temporary measurement geometry is never inserted into the document.
 
 from __future__ import annotations
 
+import csv
 import math
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 from . import binding
+from .documents import _evidence, _file, property_manager, read_property
 from .errors import CadError
 from .topology import component, face_records, items, number, resolve, vector, vector_pair
 
@@ -671,6 +674,140 @@ def measure_distance(session, component_a, component_b=None, point_mm=None, axis
     }
 
 
+# IMeasure members that report -1 when they do not apply: (member, result key, factor from SI).
+MEASURED = (
+    ("Distance", "distance_mm", 1e3),
+    ("NormalDistance", "normal_distance_mm", 1e3),
+    ("CenterDistance", "center_distance_mm", 1e3),
+    ("Angle", "angle_deg", 180 / math.pi),
+    ("Length", "length_mm", 1e3),
+    ("TotalLength", "total_length_mm", 1e3),
+    ("Perimeter", "perimeter_mm", 1e3),
+    ("Area", "area_mm2", 1e6),
+    ("TotalArea", "total_area_mm2", 1e6),
+    ("Radius", "radius_mm", 1e3),
+    ("Diameter", "diameter_mm", 1e3),
+)
+
+
+def measure(session, a, b=None):
+    model = session._require_model()
+    references = [a] if b is None else [a, b]
+    entities = [
+        resolve(session, v, kind="edge" if isinstance(v, str) and re.fullmatch(r"E\d+_\d+", v) else "face")
+        for v in references
+    ]
+    saved, result = session._selection_snapshot(model), {"ok": True}
+    try:
+        model.ClearSelection2(True)
+        for index, entity in enumerate(entities):
+            session.select(binding.wrap(entity, "IEntity"), append=index > 0)
+        native = binding.wrap(binding.wrap(model.Extension, "IModelDocExtension").CreateMeasure(), "IMeasure")
+        # Without an entity array the native call measures the current selection.
+        if native is not None and native.Calculate(None):
+            for member, key, factor in MEASURED:
+                value = float(getattr(native, member))
+                if value != -1 and math.isfinite(value):
+                    result[key] = value * factor
+        if len(result) == 1:
+            raise CadError("MEASUREMENT_UNAVAILABLE", "SOLIDWORKS measured nothing for these entities.")
+        if b is not None:
+            result.update(parallel=bool(native.IsParallel), perpendicular=bool(native.IsPerpendicular))
+    finally:
+        try:
+            session._restore_selection(saved)
+        except Exception as exc:
+            # The measurement stands, so a lost selection is only a warning.
+            result.update(warnings=["selection_not_restored"], selection_restoration_error=str(exc)[:500])
+    return result
+
+
+def _bom_components(session, level):
+    """(counted components, number of listed instances left out)."""
+    values = items(session._require_assembly().GetComponents(level == "top"), "components")
+    values = [binding.wrap(v, "IComponent2") for v in values]
+    omitted = {
+        str(v.Name2)
+        for v in values
+        if int(v.GetSuppression2()) == 0 or bool(v.IsEnvelope()) or bool(v.ExcludeFromBOM)
+    }
+
+    def left_out(name):
+        # What a left-out subassembly holds is named <subassembly>/<component>.
+        parts = name.split("/")
+        return any("/".join(parts[:end]) in omitted for end in range(1, len(parts) + 1))
+
+    counted = [v for v in values if not left_out(str(v.Name2))]
+    skipped = len(values) - len(counted)
+    if level == "parts":
+        counted = [v for v in counted if Path(str(v.GetPathName())).suffix.lower() != ".sldasm"]
+    return counted, skipped
+
+
+def _bom_properties(comp, names):
+    """Configuration value first, then the file's; None when a property or the loaded model is missing."""
+    model = binding.wrap(comp.GetModelDoc2(), "IModelDoc2")
+    if model is None:
+        return None
+    configuration = str(comp.ReferencedConfiguration)
+    managers = [(property_manager(model, configuration), True), (property_manager(model), False)]
+    result = {}
+    for name in names:
+        found = (read_property(manager, name, cached) for manager, cached in managers if manager is not None)
+        result[name] = next((value[1] for value in found if value is not None), None)
+    return result
+
+
+def bom(session, level="parts", properties=None, path=None):
+    if level not in {"parts", "top"}:
+        raise CadError("INVALID_ARGUMENT", "level must be parts or top.")
+    if properties is not None and (
+        not isinstance(properties, (list, tuple))
+        or not 1 <= len(properties) <= 32
+        or any(not isinstance(v, str) or not v.strip() for v in properties)
+        or len(set(properties)) != len(properties)
+    ):
+        raise CadError("INVALID_ARGUMENT", "properties must list 1 to 32 different property names.")
+    if path is not None and Path(str(path)).suffix.lower() not in {"", ".csv"}:
+        raise CadError("INVALID_PATH", "The parts list is written as a .csv file.")
+    names = list(properties or ())
+    components, skipped = _bom_components(session, level)
+    groups = {}
+    for value in components:
+        file, configuration = str(value.GetPathName()), str(value.ReferencedConfiguration)
+        groups.setdefault((os.path.normcase(file), configuration), []).append(value)
+    rows, unread = [], []
+    for index, ((_, configuration), members) in enumerate(groups.items(), 1):
+        file = str(members[0].GetPathName())
+        row = {
+            "item": index,
+            "name": Path(file).stem,
+            "file": file,
+            "configuration": configuration,
+            "quantity": len(members),
+        }
+        if names:
+            found = _bom_properties(members[0], names)
+            if found is None:
+                unread.append(row["name"])
+            row["properties"] = found or dict.fromkeys(names)
+        rows.append(row)
+    result = {"ok": True, "level": level, "count": len(rows), "skipped": skipped, "rows": rows}
+    if unread:
+        result["warnings"] = ["Properties not read, because the component is not fully loaded: " + ", ".join(unread)]
+    if path is not None:
+        target = _file(path, ".csv")
+        header = ["item", "name", "file", "configuration", "quantity"]
+        with target.open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(header + names)
+            for row in rows:
+                values = row.get("properties", {})
+                writer.writerow([row[key] for key in header] + [values[name] for name in names])
+        result["file"] = _evidence(target)
+    return result
+
+
 def sample_dimension(session, dimension_name, values, callback):
     if not isinstance(values, (tuple, list)) or not 1 <= len(values) <= 128:
         raise CadError("INVALID_ARGUMENT", "Provide 1..128 explicit dimension samples.")
@@ -921,6 +1058,8 @@ TOOLS = {
         "add_mate",
         "check_interference",
         "measure_distance",
+        "measure",
+        "bom",
         "check_motion",
         "get_assembly_bounding_box",
     )

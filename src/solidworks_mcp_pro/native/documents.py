@@ -9,9 +9,12 @@ from uuid import uuid4
 
 from . import binding, message_filter, ENGINE_ID
 from .errors import CadError
-from .session import DISCONNECT_CODES, UNMEASURABLE_CODES, same_object, feature_walk
+from .session import DISCONNECT_CODES, UNMEASURABLE_CODES, feature_walk, reverted, same_object
 
 _SAVE_AS_SILENT, _SAVE_AS_COPY = 1, 2  # swSaveAsOptions_Silent, swSaveAsOptions_Copy
+_PROPERTY_TEXT, _PROPERTY_REPLACE = 30, 2  # swCustomInfoText, swCustomPropertyReplaceValue
+_PROPERTY_MISSING = 1  # swCustomInfoGetResult_NotPresent
+MAX_PROPERTIES = 64
 
 
 def _file(path, suffix=None, *, exists=False):
@@ -312,6 +315,112 @@ def close_part(session, save=False, discard_changes=False):
             "discarded_unsaved_changes": dirty and not retained}
 
 
+def property_manager(model, configuration=""):
+    """The custom properties of the file, or of one configuration."""
+    extension = binding.wrap(model.Extension, "IModelDocExtension")
+    return binding.wrap(extension.CustomPropertyManager(configuration), "ICustomPropertyManager")
+
+
+def read_property(manager, name, cached=False):
+    """(text, evaluated text) of one custom property, or None when it does not exist."""
+    status, value, resolved, *_ = manager.Get6(name, cached)
+    return None if int(status) == _PROPERTY_MISSING else (str(value), str(resolved))
+
+
+def _property_name(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 255 or any(ord(c) < 32 for c in value):
+        raise CadError("INVALID_ARGUMENT", "Property names are nonempty text of at most 255 characters.")
+    return value
+
+
+def _property_text(value):
+    if type(value) is bool:
+        return "Yes" if value else "No"
+    if type(value) in (int, float) and math.isfinite(value):
+        return format(value, ".15g") if type(value) is float else str(value)
+    if isinstance(value, str) and len(value) <= 4096 and "\x00" not in value:
+        return value
+    raise CadError("INVALID_ARGUMENT", "Property values are text of at most 4096 characters, finite numbers or booleans.")
+
+
+def custom_properties(session, action="get", configuration="", properties=None, names=None):
+    if action not in {"get", "set", "delete"} or not isinstance(configuration, str):
+        raise CadError("INVALID_ARGUMENT", "action must be get, set or delete, and configuration a name or empty.")
+    if (action == "set") != (properties is not None) or (action == "delete") != (names is not None):
+        raise CadError("INVALID_ARGUMENT", "set needs properties, delete needs names, and get takes neither.")
+    if action == "set":
+        if not isinstance(properties, dict):
+            raise CadError("INVALID_ARGUMENT", "properties must be an object of name and value.")
+        wanted = [(_property_name(name), _property_text(value)) for name, value in properties.items()]
+    elif action == "delete":
+        if not isinstance(names, (list, tuple)):
+            raise CadError("INVALID_ARGUMENT", "names must be a list of property names.")
+        wanted = [(_property_name(name), None) for name in names]
+    if action != "get" and (not 1 <= len(wanted) <= MAX_PROPERTIES
+                            or len({name.casefold() for name, _ in wanted}) != len(wanted)):
+        raise CadError("INVALID_ARGUMENT", f"Give 1 to {MAX_PROPERTIES} different property names; case does not count.")
+    model = session._require_model() if action == "get" else session._require_editable()
+    cached = False
+    if configuration:
+        known = [str(name) for name in model.GetConfigurationNames() or ()]
+        if configuration not in known:
+            raise CadError("CONFIGURATION_NOT_FOUND", f"No configuration is named {configuration!r}.",
+                           available=known[:50])
+        # Evaluating an inactive configuration could make SOLIDWORKS switch to it.
+        cached = configuration != str(binding.wrap(model.GetActiveConfiguration(), "IConfiguration").Name)
+    manager = property_manager(model, configuration)
+
+    def read(name):
+        return read_property(manager, name, cached)
+
+    def present():
+        return [str(name) for name in manager.GetNames() or ()]
+
+    if action == "get":
+        rows = []
+        for name in present():
+            value, resolved = read(name) or ("", "")
+            rows.append({"name": name, "value": value, "resolved": resolved})
+        return {"ok": True, "configuration": configuration, "count": len(rows), "properties": rows}
+    existing = {name.casefold(): name for name in present()}
+    missing = [name for name, _ in wanted if name.casefold() not in existing]
+    if action == "delete" and missing:
+        raise CadError("PROPERTY_NOT_FOUND", "Nothing was deleted, because some properties do not exist.",
+                       missing=missing, mutation_started=False)
+    wanted = [(existing.get(name.casefold(), name), value) for name, value in wanted]
+    before = {name: (int(manager.GetType2(name)), read(name)[0]) if name.casefold() in existing else None
+              for name, _ in wanted}
+
+    def restore():
+        for name, old in before.items():
+            if old is not None:
+                manager.Add3(name, *old, _PROPERTY_REPLACE)
+            elif read(name) is not None:
+                manager.Delete2(name)
+        return all((read(name) or (None,))[0] == (old[1] if old else None) for name, old in before.items())
+
+    try:
+        for name, value in wanted:
+            if action == "delete":
+                code = int(manager.Delete2(name))
+                if code or read(name) is not None:
+                    raise CadError("PROPERTY_DELETE_FAILED", f"SOLIDWORKS kept the property {name!r}.", native_code=code)
+                continue
+            code = int(manager.Add3(name, _PROPERTY_TEXT, value, _PROPERTY_REPLACE))
+            actual = (read(name) or (None,))[0]
+            if code or actual != value:
+                raise CadError("PROPERTY_NOT_RETAINED", f"SOLIDWORKS did not keep the value of {name!r}.",
+                               native_code=code, expected=value, actual=actual)
+    except Exception as exc:
+        raise reverted(exc, restore) from exc
+    previous = {name: old[1] if old else None for name, old in before.items()}
+    if action == "delete":
+        return {"ok": True, "configuration": configuration, "saved": False,
+                "deleted": [{"name": name, "previous": previous[name]} for name, _ in wanted]}
+    return {"ok": True, "configuration": configuration, "saved": False,
+            "changed": [{"name": name, "value": value, "previous": previous[name]} for name, value in wanted]}
+
+
 def rebuild(session, top_only=False):
     if type(top_only) is not bool:
         raise CadError("INVALID_ARGUMENT", "top_only must be boolean.")
@@ -591,4 +700,4 @@ def make_drawing(session, path):
 
 TOOLS = {name: value for name, value in globals().copy().items() if name in {
     "get_status", "new_part", "new_assembly", "list_documents", "activate_document", "open_part", "open_assembly",
-    "save_part", "save_assembly", "close_part", "rebuild", "export", "screenshot", "make_drawing"}}
+    "save_part", "save_assembly", "close_part", "rebuild", "export", "screenshot", "make_drawing", "custom_properties"}}

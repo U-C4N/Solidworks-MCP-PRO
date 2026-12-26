@@ -230,7 +230,7 @@ class WorkflowEngine:
                 guard_native_write(name, arguments)
             except (ValueError, OSError) as exc:
                 raise PlanRejected(str(exc), field) from exc
-            if name in FILE_WRITE_TOOLS:
+            if name in FILE_WRITE_TOOLS and arguments.get("path") is not None:
                 target = os.path.normcase(str(Path(arguments["path"]).resolve()))
                 if target in targets and not arguments.get("overwrite", False):
                     raise PlanRejected("OUTPUT_REUSED: a later plan step would overwrite an earlier output; "

@@ -1,8 +1,10 @@
 import os
 
+from jsonschema import Draft202012Validator
 import pytest
 
-from solidworks_mcp_pro.validation import normalize_args
+from solidworks_mcp_pro.native.catalogue import contracts
+from solidworks_mcp_pro.validation import augment_schema, guard_native_write, normalize_args
 
 
 def home(*parts):
@@ -55,3 +57,50 @@ def test_nul_rejected_and_idempotent(tmp_path, monkeypatch):
     assert normalize_args("save_part", once) == once
     doc = normalize_args("pro_colorize", {"document_path": "~/a.sldasm"})
     assert normalize_args("pro_colorize", doc) == doc
+
+
+def test_bom_path_is_optional_and_ends_in_csv(tmp_path):
+    assert normalize_args("bom", {"level": "top"}) == {"level": "top"}
+    assert normalize_args("bom", {"path": None}) == {"path": None}
+    assert guard_native_write("bom", {"overwrite": True}) == {}
+    path = normalize_args("bom", {"path": str(tmp_path / "parts")})["path"]
+    assert path.endswith("parts.csv")
+    (tmp_path / "parts.csv").write_text("x")
+    with pytest.raises(ValueError, match="^OUTPUT_EXISTS"):
+        guard_native_write("bom", {"path": path})
+    assert guard_native_write("bom", {"path": path, "overwrite": True}) == {"path": path}
+    with pytest.raises(ValueError, match="^RELATIVE_PATH"):
+        normalize_args("bom", {"path": "parts.csv"})
+
+
+def accepted(tool, **arguments):
+    schema = augment_schema(tool, contracts()[tool])
+    return Draft202012Validator(schema).is_valid(normalize_args(tool, arguments))
+
+
+def test_hole_schemas_accept_one_centre_form():
+    assert accepted("add_hole", diameter_mm=5, x_mm=1, y_mm=2)
+    assert accepted("add_hole", diameter_mm=5, points_mm=[[1, 2]] * 64)
+    assert not accepted("add_hole", diameter_mm=5, points_mm=[[1, 2]] * 65)
+    assert not accepted("add_hole", diameter_mm=5, points_mm=[[1, 2, 3]])
+    assert accepted("add_hole_on_face", diameter_mm=5, face="+z", points_mm=[[1, 2, 3]])
+    for tool, arguments in (("add_hole", {}), ("add_hole", {"x_mm": 1}), ("add_hole", {"x_mm": 1, "points_mm": [[1, 2]]}),
+                            ("add_hole_on_face", {"x_mm": 1, "y_mm": 2})):
+        with pytest.raises(ValueError, match="^INVALID_ARGUMENT: "):
+            normalize_args(tool, arguments)
+
+
+@pytest.mark.parametrize("tool,good,bad", [
+    ("cut_revolve", {"profile_mm": [[1, 0], [2, 0], [2, 1]]}, {"profile_mm": [[1, 0], [2, 0]]}),
+    ("custom_properties", {"action": "set", "properties": {"Malzeme": "Çelik", "n": 2, "b": True}},
+     {"action": "set", "properties": {"a": None}}),
+    ("custom_properties", {}, {"action": "list"}),
+    ("configurations", {"action": "set_dimension", "scope": "named", "configurations": ["S"]}, {"action": "copy"}),
+    ("list_faces", {"fields": ["id"], "limit": 500, "offset": 0, "compact": True}, {"limit": 501}),
+    ("list_edges", {"limit": 1}, {"limit": 0}),
+    ("list_features", {"compact": True, "user_only": True}, {"offset": -1}),
+    ("bom", {"level": "top", "properties": ["PartNo"], "overwrite": False}, {"level": "indented"}),
+    ("measure", {"a": "+z", "b": None}, {"b": "+z"}),
+    ("rename_feature", {"name": "a", "new_name": "b"}, {"name": "a"})])
+def test_new_inputs_are_checked_by_schema(tool, good, bad):
+    assert accepted(tool, **good) and not accepted(tool, **bad)

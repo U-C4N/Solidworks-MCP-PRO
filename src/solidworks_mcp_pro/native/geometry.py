@@ -605,16 +605,39 @@ def add_box(session, width_mm, height_mm, depth_mm, name="BlockExtrude"):
     return result
 
 
-def _circle_sketch(session, diameter_mm, center, support="front", *, from_edges=False):
+def _equal_circle(model, first, other):
+    """Tie the size of one circle to the first; False when SOLIDWORKS does not keep the relation."""
+    before = int(other.GetRelationsCount())
+    model.ClearSelection2(True)
+    select_entity(first, model=model)
+    select_entity(other, append=True, model=model)
+    model.SketchAddConstraints("sgSAMELENGTH")
+    model.ClearSelection2(True)
+    return int(other.GetRelationsCount()) > before
+
+
+def _circle_sketch(session, diameter_mm, center, support="front", *, from_edges=False, more=()):
+    """One sketch with a circle at center and equal ones at every centre in more."""
     diameter = number(diameter_mm, "diameter_mm", positive=True)
     point(center, "center")
     with _sketch(session, support) as (model, manager, sketch, feature):
-        local = _local(session, sketch, center)
-        circle = manager.CreateCircleByRadius(local[0]/1000, local[1]/1000, 0., diameter/2000)
-        if circle is None:
-            raise CadError("CIRCLE_CREATION_FAILED", "Cannot create the native circular profile.")
-        dimensions = {"diameter": _named_dimension(session, model, binding.wrap(circle, "ISketchSegment"),
-            diameter, [local[0]+diameter, local[1]], "diameter")}
+        def draw(value):
+            local = _local(session, sketch, value)
+            circle = manager.CreateCircleByRadius(local[0]/1000, local[1]/1000, 0., diameter/2000)
+            if circle is None:
+                raise CadError("CIRCLE_CREATION_FAILED", "Cannot create the native circular profile.")
+            return circle, local
+
+        def dimension(circle, local, name):
+            return _named_dimension(session, model, binding.wrap(circle, "ISketchSegment"),
+                                    diameter, [local[0]+diameter, local[1]], name)
+
+        circle, local = draw(center)
+        others = [draw(value) for value in more]
+        dimensions = {"diameter": dimension(circle, local, "diameter")}
+        for index, (other, place) in enumerate(others, 2):
+            if not _equal_circle(model, binding.wrap(circle, "ISketchSegment"), binding.wrap(other, "ISketchSegment")):
+                dimensions[f"diameter_{index}"] = dimension(other, place, f"diameter_{index}")
         edge_refs = []
         if from_edges:
             dimensions, edge_refs = _edge_dimensions(session, model, manager, sketch, support, circle, local, dimensions)
@@ -718,7 +741,7 @@ def add_extruded_spline(session, points_mm, depth_mm, name="Spline"):
     return _extrude(session, feature, depth_mm, name)
 
 
-def add_revolved_profile(session, profile_mm, angle_deg=360., name="Revolve", corner_radii_mm=None, axis_mm=None):
+def _revolve(session, profile_mm, angle_deg, name, corner_radii_mm, axis_mm, *, cut=False):
     points = _profile_points(profile_mm, dimensions=(2,))
     angle = number(angle_deg, "angle_deg", positive=True)
     if angle > 360:
@@ -731,6 +754,7 @@ def add_revolved_profile(session, profile_mm, angle_deg=360., name="Revolve", co
     if min(sides) < -EPS and max(sides) > EPS:
         raise CadError("PROFILE_CROSSES_AXIS", "A revolved profile cannot cross its rotation axis.")
     rounded_polyline(points, corner_radii_mm)
+    before = session.get_mass_properties()["mass_properties"]["volume_mm3"] if cut else None
     with _sketch(session) as (_, manager, _, sketch_feature):
         sketch_polyline(manager, points, corner_radii_mm=corner_radii_mm)
         line = manager.CreateCenterLine(*_native_point(axis[0]), *_native_point(axis[1]))
@@ -740,9 +764,24 @@ def add_revolved_profile(session, profile_mm, angle_deg=360., name="Revolve", co
     model.ClearSelection2(True)
     _select(session, sketch_feature)
     select_entity(binding.wrap(line, "ISketchSegment"), mark=16, append=True, model=model)
-    created = _fm(model).FeatureRevolve2(True, True, False, False, False, False, 0, 0,
+    created = _fm(model).FeatureRevolve2(True, True, False, cut, False, False, 0, 0,
         math.radians(angle), 0., False, False, 0., 0., 0, 0., 0., True, True, True)
-    return _finish_feature(session, created, name=name, sketch=str(sketch_feature.Name))
+    result = _finish_feature(session, created, name=name, sketch=str(sketch_feature.Name))
+    # Without a volume the cut removed the last solid, which the result already reports.
+    after = result.get("mass_properties", {}).get("volume_mm3")
+    if cut and after is not None and before-after <= max(1e-6, before*1e-9):
+        raise CadError("CUT_REMOVED_NOTHING", "The revolved cut did not reduce the volume; check that the profile "
+                       "lies inside the solid and turns about the intended axis.",
+                       volume_before_mm3=before, volume_after_mm3=after)
+    return result
+
+
+def add_revolved_profile(session, profile_mm, angle_deg=360., name="Revolve", corner_radii_mm=None, axis_mm=None):
+    return _revolve(session, profile_mm, angle_deg, name, corner_radii_mm, axis_mm)
+
+
+def cut_revolve(session, profile_mm, angle_deg=360., name="RevolveCut", corner_radii_mm=None, axis_mm=None):
+    return _revolve(session, profile_mm, angle_deg, name, corner_radii_mm, axis_mm, cut=True)
 
 
 def add_plane(session, base="front", offset_mm=0., angle_deg=0., about=None, name=None):
@@ -921,8 +960,42 @@ def _face_circle(session, diameter_mm, face, xyz, *, depth_mm=None, height_mm=No
     return result
 
 
-def add_hole(session, diameter_mm, x_mm, y_mm, name="Hole"):
-    return _face_circle(session, diameter_mm, "+z", [x_mm, y_mm, 0.], name=name)
+def _hole_centres(single, points_mm):
+    """None for the single-point form, else the checked points_mm; exactly one form must be given."""
+    given = [value is not None for value in single]
+    if points_mm is None:
+        if not all(given):
+            raise CadError("INVALID_ARGUMENT", "Give one complete centre point or points_mm.")
+        return None
+    if any(given):
+        raise CadError("INVALID_ARGUMENT", "Give either one centre point or points_mm, not both.")
+    if not isinstance(points_mm, (list, tuple)) or not 1 <= len(points_mm) <= 64:
+        raise CadError("INVALID_ARGUMENT", "points_mm must list 1 to 64 hole centres.")
+    centres = [point(value, "points_mm", (len(single),)) for value in points_mm]
+    if len({tuple(value) for value in centres}) != len(centres):
+        raise CadError("INVALID_ARGUMENT", "points_mm must not repeat a hole centre.")
+    return centres
+
+
+def _face_holes(session, diameter_mm, face, centres, *, depth_mm=None, name="Hole"):
+    """Cut equal round holes at several model points as one sketch and one feature."""
+    number(diameter_mm, "diameter_mm", positive=True)
+    if depth_mm is not None:
+        number(depth_mm, "depth_mm", positive=True)
+    # Each centre finds its own face: a direction alias may match coplanar halves.
+    supports = [_face(session, face, xyz) for xyz in centres]
+    projected = [_surface_point(support, xyz) for support, xyz in zip(supports, centres)]
+    feature, dimensions, _ = _circle_sketch(session, diameter_mm, projected[0], supports[0], more=projected[1:])
+    result = _extrude(session, feature, depth_mm, name, cut=True)
+    result.setdefault("dimensions", {}).update(dimensions)
+    return {**result, "count": len(projected), "centers_mm": projected}
+
+
+def add_hole(session, diameter_mm, x_mm=None, y_mm=None, name="Hole", points_mm=None):
+    centres = _hole_centres([x_mm, y_mm], points_mm)
+    if centres is None:
+        return _face_circle(session, diameter_mm, "+z", [x_mm, y_mm, 0.], name=name)
+    return _face_holes(session, diameter_mm, "+z", [[*value, 0.] for value in centres], name=name)
 
 
 def add_counterbore_hole(session, clearance_diameter_mm, cbore_diameter_mm, cbore_depth_mm,
@@ -936,8 +1009,13 @@ def add_counterbore_hole(session, clearance_diameter_mm, cbore_diameter_mm, cbor
     return _face_circle(session, bore, "+z", [x_mm, y_mm, 0.], depth_mm=depth, name=name, _over_void=True)
 
 
-def add_hole_on_face(session, diameter_mm, face, x_mm, y_mm, z_mm, depth_mm=None,
-                      name="Hole", from_edges=False):
+def add_hole_on_face(session, diameter_mm, face, x_mm=None, y_mm=None, z_mm=None, depth_mm=None,
+                      name="Hole", from_edges=False, points_mm=None):
+    centres = _hole_centres([x_mm, y_mm, z_mm], points_mm)
+    if centres is not None:
+        if from_edges is not False:
+            raise CadError("INVALID_ARGUMENT", "from_edges works with x_mm, y_mm and z_mm, not with points_mm.")
+        return _face_holes(session, diameter_mm, face, centres, depth_mm=depth_mm, name=name)
     return _face_circle(session, diameter_mm, face, [x_mm, y_mm, z_mm], depth_mm=depth_mm,
                         name=name, from_edges=from_edges)
 
@@ -1335,7 +1413,7 @@ def add_hole_wizard(session, kind, size, face, x_mm, y_mm, z_mm, depth_mm=None,
 
 TOOLS = {function.__name__: function for function in (
     add_box, add_extruded_profile, add_extruded_spline, add_disc, add_cylinder, add_cone,
-    add_revolved_profile, add_swept_pipe, add_swept_profile, add_lofted_solid, loft_sketches,
+    add_revolved_profile, cut_revolve, add_swept_pipe, add_swept_profile, add_lofted_solid, loft_sketches,
     cut_profile_through_plane, add_plane, add_extruded_profile_on_plane, add_rib, add_hole,
     add_counterbore_hole, add_hole_on_face, add_hole_wizard, add_boss_on_face,
     add_extruded_profile_on_face, add_text_on_face, cut_profile, cut_profile_on_face,
