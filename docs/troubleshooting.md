@@ -13,6 +13,15 @@ Every failed tool result carries the same top-level fields:
 
 Older keys such as `error`, `error_code` and `status` are still present for compatibility.
 
+Start with the doctor. It lists only problems, each with its fix, and never starts SOLIDWORKS:
+
+```powershell
+solidworks-mcp-pro --doctor          # Python, packages, SOLIDWORKS, dialogs, workspace
+solidworks-mcp-pro --doctor --live   # also client files, SOLIDWORKS options, templates, Visualize
+```
+
+Add `--json` for JSON. The command exits with 1 only when CAD work is blocked. An assistant gets the same report from the tool `pro_doctor`.
+
 To check an installation without touching CAD, run:
 
 ```powershell
@@ -34,6 +43,60 @@ Without `--offline` the self-test also looks for an already running SOLIDWORKS i
 **Meaning:** A COM call has been running past its budget (300 s by default; long Visualize work announces 6 h), usually because SOLIDWORKS shows a modal dialog or is busy. This call was not started (`retryable: true`, `mutation_started: false`). The running call is never interrupted. The result may list the titles of visible SOLIDWORKS dialog windows and the label and age of the stuck call.
 
 **What to do:** Look at SOLIDWORKS and answer or close the dialog. Then poll the original operation with `pro_operation` and retry this call once the worker recovers. A refused call with a `request_id` or repair `plan_id` carries `request_key_released: true`, so the retry may reuse the same key. Do not resubmit the stalled work itself. To change the budget, set `SOLIDWORKS_MCP_PRO_STALL_SECONDS` before starting the server. If SOLIDWORKS never responds, save your work if possible and restart SOLIDWORKS and the server.
+
+### CAD_BUSY
+
+**Meaning:** Another SolidWorks MCP PRO process on this computer is using SOLIDWORKS. This call was not started (`retryable: true`, `mutation_started: false`).
+
+**What to do:** Wait until the other call ends, or close the other client, then send the same call again. The same `request_id` may be used.
+
+### SOLIDWORKS_NOT_ATTACHABLE
+
+**Meaning:** SOLIDWORKS is running, but the server cannot reach it. It is still starting or closing, or one of the two runs as administrator and the other does not. Nothing was changed.
+
+**What to do:** Wait until SOLIDWORKS has started completely and answer its dialogs. If the code stays, start SOLIDWORKS and the MCP client with the same Windows rights, then call `get_status`.
+
+### CAD_DISCONNECTED
+
+**Meaning:** SOLIDWORKS or the document closed or stopped responding during the call. It is not known how much of the change was made.
+
+**What to do:** Start SOLIDWORKS again if needed and call `get_status`, which attaches again and shows the open documents. Check the model before you repeat the call. Edit rights and checkpoints of the old session are gone.
+
+### UNSAVED_CHANGES_PRESENT
+
+**Meaning:** `close_part` would throw away unsaved changes in a document that this server did not create or import. They may be your own work. Nothing was changed and the document is still open.
+
+**What to do:** Decide whether to keep the changes. `save=true` saves them to the existing file and needs edit rights; `discard_changes=true` drops them. An assistant should ask you first.
+
+### SETTING_NOT_RETAINED
+
+**Meaning:** SOLIDWORKS did not keep a value that `pro_settings` wrote. The server then put the earlier values of the same call back; `rollback.verified` says whether that was confirmed.
+
+**What to do:** Leave this setting out of the call, or change it in the SOLIDWORKS options. If `rollback.verified` is `false`, the answer has a `backup_id`: run `pro_settings` with `action=restore`, that `backup_id` and `dry_run=false`.
+
+### SETTING_PENDING_RESTORE
+
+**Meaning:** An earlier session ended while it had changed this setting for a short time, and the original value has not been restored yet. Nothing was changed.
+
+**What to do:** Keep SOLIDWORKS open and call `pro_doctor` with `fix=safe`, or restart this server and call `get_status`. Both restore the recorded value. Then repeat the call.
+
+### CHECKPOINT_DIVERGED
+
+**Meaning:** `pro_undo` found that the model was changed outside this server after the checkpoint, for example by you in SOLIDWORKS. It refuses, so that your change is not lost. Nothing was changed.
+
+**What to do:** Read the model with `pro_context`. Use Undo in SOLIDWORKS, or change the model by hand or with `pro_edit`.
+
+### DEPENDENT_FEATURES
+
+**Meaning:** `pro_undo` would delete a feature that other features need. `dependents` names them. Nothing was changed.
+
+**What to do:** Delete or change the features in `dependents` first, or undo to a later checkpoint. (`delete_feature` reports the similar `DEPENDENT_FEATURES_PRESENT`; its `dry_run=true` lists the children.)
+
+### STEP_NEEDS_PLAN
+
+**Meaning:** A step of `pro_build` would overwrite a file, delete dependent features or equations, or delete or replace a component. `pro_build` has no separate preview, so it refuses such steps before it starts. Nothing was changed.
+
+**What to do:** Run that step with `pro_run_plan`: first with `dry_run=true`, then with `dry_run=false`.
 
 ### RELATIVE_PATH
 

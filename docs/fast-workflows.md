@@ -1,4 +1,4 @@
-# Fast workflows (0.5.0)
+# Fast workflows
 
 The server executes diagnosed rendering without an LLM call per component or
 preparation stage. All native work stays sequential on the COM STA under one
@@ -7,17 +7,17 @@ orchestration does not imply a faster GPU at identical rendering settings.
 
 ## Discovery and results
 
-`--tool-profile full` is the server default and retains all native and PRO tools.
-`--tool-profile compact` exposes ten workflow tools: capabilities, diagnosis,
-repair, batch RGB, render jobs, operation/list, result retrieval, tool help and
-native plans. Newly generated client snippets select compact; existing client
-settings are not edited. `scripts/configure_clients.py --tool-profile full`
-generates full-profile snippets.
+`--tool-profile full` is the server default and lists every tool except `pro_call`
+(135). `--tool-profile compact` lists 20 workflow tools and `--tool-profile live`
+11 tools for working on the open model. Newly generated client snippets select
+live; existing client settings are not edited. `scripts/configure_clients.py
+--tool-profile full` generates full-profile snippets.
 
-`pro_tool_help(tool)` returns an individual full contract without CAD calls.
-Native contracts remain usable in `pro_run_plan` even in compact mode. PRO
-tools remain excluded from native plans; workflow stages use an internal
-allowlist rather than recursive tool dispatch.
+`pro_tool_help` returns up to 8 full contracts in one call (`tools`), finds tools
+by word (`query`) and serves the guide by `topic`, all without CAD calls. A tool
+that a profile does not list can still be called: by its name, or through
+`pro_call` when the client only calls listed tools. Native contracts are steps of
+`pro_run_plan` and `pro_build`; PRO tools are excluded from both.
 
 New workflows default to summaries in either profile; compact also summarizes
 native-plan results. Summaries retain status, counts, actionable errors,
@@ -68,7 +68,8 @@ installation. Resolving affects only explicitly named instances. Rebuild runs
 once, followed by diagnosis; remaining errors are reported as unresolved.
 Dimensions, equations, mates and replacement reference paths are not guessed.
 
-Plans and request replay protection are process-local. After restarting the
+Repair plans end with the server; replay protection is kept in the workspace
+journal. After restarting the
 server, inspect native state and previous outputs before submitting a new
 mutation. An MCP timeout does not imply that native work stopped.
 

@@ -4,8 +4,13 @@ What has and has not been verified, per SOLIDWORKS version and UI language. "Liv
 acceptance suite ran against a licensed, running SOLIDWORKS session. Everything else is covered by unit
 tests with fake COM objects only.
 
+No live run exists for 0.9.0. Every combination below is therefore **not verified live** for 0.9.0; the one
+live result belongs to v0.7.0.
+
 | SOLIDWORKS | Language | Verification level | Notes |
 |---|---|---|---|
+| 2026 SP4.1 | English | Not verified live (0.9.0) | Developed against the type information of this version; `scripts/validate_live_090.py` has not been run. |
+| 2025, 2027 and other languages | Any | Not verified live (0.9.0) | Settings that a version does not know are reported as unsupported. The rows below still apply. |
 | 2025 | English | Not verified live | Uses the same API calls as 2026; expected to work, no live run. |
 | 2025 | Other | Not verified live | Carries the 0.8.0 localized isometric view lookup; no live run. |
 | 2026 SP4.1 | English | **Live acceptance** (v0.7.0) | The only configuration with a live acceptance run. |
@@ -19,7 +24,7 @@ them yet.
 
 ## Check your installation
 
-Run the selftest from the environment where the server is installed:
+`solidworks-mcp-pro --doctor` lists problems and their fixes. For a result per check, run the selftest from the environment where the server is installed:
 
 ```powershell
 solidworks-mcp-pro --selftest            # also attaches to a running SOLIDWORKS (never launches one)
@@ -32,9 +37,9 @@ Each line reads `PASS|FAIL|SKIP name: detail`. The command exits 0 when every re
 - `python_version`: Python 3.11 or newer.
 - `packages`: mcp, jsonschema and Pillow are installed.
 - `packages_windows`: pywin32 and comtypes (required on Windows only).
-- `native_catalogue`: all 88 native tools have an implementation.
+- `native_catalogue`: all 94 native tools have an implementation.
 - `workspace_writable`: the output workspace accepts a file (the probe file is removed).
-- `solidworks_registered`: `HKCR\SldWorks.Application\CurVer` exists (informational).
+- `solidworks_registered`: `HKCR\SldWorks.Application` is registered (informational).
 - `solidworks_running`: the revision and UI language of an already running SOLIDWORKS, found with
   `GetActiveObject` only (informational).
 

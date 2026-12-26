@@ -1,6 +1,6 @@
 # SolidWorks MCP PRO agent guide
 
-Version 0.8.0. This is the index. Read only the topic you need: `pro_tool_help {"topic": "rights"}` or the resource `solidworks-pro://guide/rights`; `solidworks-pro://guide/all` is the whole text. Native geometry conventions are in `solidworks://guide`.
+Version 0.9.0. This is the index. Read only the topic you need: `pro_tool_help {"topic": "rights"}` or the resource `solidworks-pro://guide/rights`; `solidworks-pro://guide/all` is the whole text. Native geometry conventions are in `solidworks://guide`.
 
 ## Always
 
@@ -91,13 +91,13 @@ PRO instances share a cross-process CAD lease, but unrelated SolidWorks automati
 
 The live profile lists a few tools for designing together with the user; every other tool runs through pro_call {tool, arguments} with the same validation, rights, locks and reply as a direct call. Find a tool with pro_tool_help query and read its schema with tools.
 
-pro_build creates a part in one call. A bracket with four holes and round edges:
+pro_build creates a part in one call. A bracket with four holes and round corners:
 
 ```json
 {"new": "part", "steps": [
   {"id": "plate", "tool": "add_box", "arguments": {"width_mm": 80, "height_mm": 60, "depth_mm": 8, "name": "Plate"}},
   {"id": "holes", "tool": "add_hole", "arguments": {"diameter_mm": 6, "points_mm": [[10, 10], [70, 10], [10, 50], [70, 50]], "name": "Holes"}},
-  {"id": "round", "tool": "add_fillet", "arguments": {"radius_mm": 4, "name": "Fillet"}}
+  {"id": "round", "tool": "add_fillet", "arguments": {"radius_mm": 4, "edges": "z", "name": "Fillet"}}
 ]}
 ```
 

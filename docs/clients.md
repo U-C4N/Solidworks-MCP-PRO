@@ -1,10 +1,17 @@
 # Connect Codex or Claude
 
-Generated snippets select `--tool-profile compact` (14 workflow tools in v0.7.0).
-Existing client settings are not changed. The server itself still defaults to
-`full`; generate that variant with `python scripts/configure_clients.py
---tool-profile full`. Compact retains native modelling through `pro_run_plan`
-and exact schemas through `pro_tool_help`. See [workflow usage](fast-workflows.md).
+Generated snippets select `--tool-profile live`. Existing client settings are not
+changed: a configuration written for `compact` or `full` keeps working.
+
+| Profile | Listed tools | Meaning |
+|---|---:|---|
+| `live` | 11 | For new setups. Reads, builds, edits and undoes the open model; `pro_call` runs every other tool. |
+| `compact` | 20 | Workflow tools; native modelling through `pro_run_plan` and `pro_build`. |
+| `full` | 135 | Every tool except `pro_call`. The default of the bare command. |
+
+Every tool can be called by name in every profile, and `pro_tool_help` returns the
+exact schemas. Generate another variant with `python scripts/configure_clients.py
+--tool-profile compact`. See [workflow usage](fast-workflows.md).
 
 The server uses local MCP stdio. Native CAD operations require a licensed, running SOLIDWORKS session on Windows. Offline mesh inspection and previews do not require SOLIDWORKS. Run the server with the same Windows user and elevation level as SOLIDWORKS.
 
@@ -42,10 +49,10 @@ Alternatively, from this checkout in PowerShell, register the server yourself:
 $ProjectPath = (Get-Location).Path
 $ServerPython = Join-Path $ProjectPath '.venv\Scripts\python.exe'
 $ArtifactPath = Join-Path $ProjectPath 'artifacts'
-codex mcp add solidworks-pro --env "SW_MCP_PRO_WORKSPACE=$ArtifactPath" -- $ServerPython -m solidworks_mcp_pro
+codex mcp add solidworks-pro --env "SW_MCP_PRO_WORKSPACE=$ArtifactPath" -- $ServerPython -m solidworks_mcp_pro --tool-profile live
 ```
 
-The CLI command changes Codex's registration when you execute it. Restart/reconnect the client and ask it to call `pro_capabilities` first.
+The CLI command changes Codex's registration when you execute it. Restart/reconnect the client and ask it to call `pro_doctor` first.
 
 ## Claude Code
 
@@ -55,7 +62,7 @@ Merge the generated `artifacts/configs/claude-code.json` server entry into your 
 $ProjectPath = (Get-Location).Path
 $ServerPython = Join-Path $ProjectPath '.venv\Scripts\python.exe'
 $ArtifactPath = Join-Path $ProjectPath 'artifacts'
-claude mcp add --scope project --env "SW_MCP_PRO_WORKSPACE=$ArtifactPath" --transport stdio solidworks-pro -- $ServerPython -m solidworks_mcp_pro
+claude mcp add --scope project --env "SW_MCP_PRO_WORKSPACE=$ArtifactPath" --transport stdio solidworks-pro -- $ServerPython -m solidworks_mcp_pro --tool-profile live
 ```
 
 This command edits project registration when you execute it. Open `/mcp` in Claude Code to inspect connection status. The `--` separator keeps server arguments separate from Claude options. [Claude Code MCP reference](https://code.claude.com/docs/en/mcp)
@@ -66,6 +73,6 @@ Open **Settings → Developer → Edit Config**. Merge the `solidworks-pro` entr
 
 ## Check the connection
 
-Ask the client to discover the server's tools and run `pro_capabilities`. For a CAD task, start SOLIDWORKS and run `get_status` before modeling. Use a separate new document for the first test. A local configuration file being generated does not prove that a client has connected or that a CAD operation has succeeded.
+Ask the client to discover the server's tools and run `pro_doctor`. It lists only problems, each with its fix; `scope=full` also reads the client files. From a terminal, `.venv\Scripts\python.exe -m solidworks_mcp_pro --doctor` prints the same report. For a CAD task, start SOLIDWORKS and run `get_status` before modeling. Use a separate new document for the first test. A local configuration file being generated does not prove that a client has connected or that a CAD operation has succeeded.
 
 If the client reports a missing executable, rerun setup and regenerate snippets from the current checkout. If tools fail to import, run `.venv\Scripts\python.exe -m solidworks_mcp_pro --help` from the repository to inspect startup options. Logs must go to stderr; stdout is reserved for MCP messages.

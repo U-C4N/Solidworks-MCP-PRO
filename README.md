@@ -6,10 +6,10 @@
 
 **An independent CAD automation engine. Verified geometry. Native product renders.**
 
-[![Version](https://img.shields.io/badge/version-v0.8.0-14b8a6)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.9.0-14b8a6)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/native_CAD-Windows-0078D4)](#requirements)
-[![Engine](https://img.shields.io/badge/CAD_tools-88_independent-22c55e)](docs/native-engine.md)
+[![Engine](https://img.shields.io/badge/CAD_tools-94_independent-22c55e)](docs/native-engine.md)
 [![License](https://img.shields.io/badge/license-MIT-slategray)](LICENSE)
 
 [Quick start](#quick-start) &nbsp;·&nbsp; [What you can do](#what-you-can-do) &nbsp;·&nbsp; [Examples](#workflow-examples) &nbsp;·&nbsp; [Native engine](docs/native-engine.md) &nbsp;·&nbsp; [Verification](#verification)
@@ -20,36 +20,48 @@
 
 A local **Model Context Protocol (MCP) server** that connects an AI assistant to your running SOLIDWORKS session. Build and inspect native models, test explicit requirements, compare isolated part variants, and produce real SOLIDWORKS Visualize images—with measurements and artifacts you can inspect.
 
-**88 independently implemented CAD tools since v0.7.0.** The native binding, STA worker, document policy, geometry operations and transaction guard live in this repository. SOLIDWORKS supplies the licensed CAD application and geometry kernel. [Engine architecture and tool catalogue](docs/native-engine.md).
+**94 independently implemented CAD tools.** The native binding, STA worker, document policy, geometry operations and transaction guard live in this repository. SOLIDWORKS supplies the licensed CAD application and geometry kernel. [Engine architecture and tool catalogue](docs/native-engine.md).
 
-### What's new in 0.8.0
+### What's new in 0.9.0
 
-- **Safer edits:** `close_part(save=True)`, saves onto a document's own file and lasting PRO edits need edit rights; PRO edit tools accept `allow_edit=true` for the exact active document.
-- **No more silent hangs:** a stalled COM call makes new work fail fast with `NATIVE_WORKER_STALLED` and lists open SOLIDWORKS dialogs.
-- **No registry lockout:** finished operations are evicted into a bounded journal (`operations.jsonl`) that keeps replay protection across restarts.
-- **One error shape:** every failure carries `code`, `message`, `hint`, `retryable` and `mutation_started`. See [troubleshooting](docs/troubleshooting.md).
-- **Paths:** `~` and `%NAME%` expand; relative output paths fail with `RELATIVE_PATH`.
-- **SOLIDWORKS 2027 and localized installs:** fixed `keep_inside` cuts and isometric drawing views.
-- **Discoverability:** described native tools, grouped `pro_tool_help`, and `solidworks-mcp-pro --selftest`.
+- **Live design:** the assistant reads the open model and your selection (`pro_context`), builds a part in one call (`pro_build`), changes dimensions (`pro_edit`) and takes its own edits back (`pro_undo`).
+- **Doctor:** `pro_doctor` and `--doctor` list what is wrong with the installation, each problem with its fix.
+- **Settings:** `pro_settings` reads, previews, changes and restores 42 SOLIDWORKS settings, such as templates, units and AutoRecover.
+- **Safer documents:** `close_part` refuses to drop your unsaved changes, and saving a protected document to a new path writes a copy.
+- **Fewer tokens:** the new `live` profile lists 11 tools in about 8,000 characters; the 123 tools of 0.8.0 shrank from 136,297 to 118,078.
+- **Six new CAD tools:** custom properties, configurations, renaming, revolved cuts, measuring and a bill of materials. One call can cut up to 64 equal holes.
+- **Corrected geometry:** swept profiles, chamfers from a face, internal threads and holes on split faces.
 
-0.8.0 is verified by offline unit tests only; it has had no live SOLIDWORKS acceptance run. The live evidence below is from v0.7.0. [Full changelog](CHANGELOG.md).
+Every tool of 0.8.0 keeps its name, inputs and defaults; the [changelog](CHANGELOG.md) lists the behaviour changes. 0.9.0 is verified by offline unit tests only; it has had no live SOLIDWORKS acceptance run. The live evidence below is from v0.7.0.
 
-| Full profile | Compact profile | Parameter studies | Product shot packs |
-|:---:|:---:|:---:|:---:|
-| **123 tools** | **14 workflow tools** | **Up to 16 variants** | **Up to 12 shots** |
-| 88 independent CAD + 35 PRO | On-demand schemas | 1–2 driving dimensions | Square, landscape, portrait |
+| All tools | Parameter studies | Product shot packs |
+|:---:|:---:|:---:|
+| **136 tools** | **Up to 16 variants** | **Up to 12 shots** |
+| 94 native + 42 PRO | 1–2 driving dimensions | Square, landscape, portrait |
+
+### Tool profiles
+
+A profile decides which tools the client lists. Every tool can be called in every profile.
+
+| Profile | Listed tools | Use it for |
+|---|---:|---|
+| `live` | 11 | New setups: working on the open model. `pro_call` runs every other tool. |
+| `compact` | 20 | Workflows: checks, studies, renders and plans, plus the live design tools. |
+| `full` | 135 | Every tool except `pro_call`. The default of the bare command. |
 
 ## What you can do
 
 | Your task | What PRO delivers |
 |---|---|
+| **Design together on the open model** | The model and your selection in one read, exact dimension changes, and an undo that is checked. |
 | **Build a part from dimensions** | Native sketches and features through the CAD tools, followed by measurements and a viewport image. |
 | **Check a design against requirements** | Actual values, tolerances, and separate **pass / fail / unknown** results for dimensions, mass, volume, bounds, and supported component clearances. |
 | **Compare thicknesses or sizes** | Independent part copies, rebuild and dimension checks, a mass-based ranking of valid candidates, and CSV/JSON reports. |
 | **Create product images** | Aspect-matched previews, final native PNGs, a contact sheet, and a manifest with image hashes. |
 | **Inspect an assembly** | Components, references, mates, configuration state, and optional native geometry/interference checks. |
 | **Prepare a rendering scene** | Installed appearances, RGB overrides, HDRI/background controls, supported lighting settings, and cameras. |
-| **Diagnose your connection** | Running Python/package identity, source-version mismatches, published tool profiles, and optional redacted client-configuration inspection. |
+| **Find out what is wrong** | A doctor that lists only problems with Python, packages, SOLIDWORKS, dialogs, the workspace and the client setup, each with its fix. |
+| **Manage SOLIDWORKS settings** | 42 settings by name, with a preview, a backup, a readback and a restore. |
 
 **Try asking your connected assistant:**
 
@@ -91,7 +103,7 @@ Replace the checkout path with your actual location. The generated snippet alrea
 ```toml
 [mcp_servers.solidworks-pro]
 command = "C:/path/to/Solidworks-MCP-PRO/.venv/Scripts/python.exe"
-args = ["-m", "solidworks_mcp_pro", "--tool-profile", "compact"]
+args = ["-m", "solidworks_mcp_pro", "--tool-profile", "live"]
 cwd = "C:/path/to/Solidworks-MCP-PRO"
 startup_timeout_sec = 30
 tool_timeout_sec = 180
@@ -101,14 +113,48 @@ tool_timeout_sec = 180
 
 Once connected:
 
-1. Call `pro_connection_doctor` to check the identity and catalogue of the running PRO server.
+1. If anything does not work, call `pro_doctor`. It names the problems and their fixes.
 2. Call the native `get_status` to attach to an already running SOLIDWORKS session.
 3. For rendering, explicitly load the installed add-in with `pro_visualize_status(load_if_missing=true)` if needed.
 4. Use the workflows below. Poll long-running work instead of submitting it again.
 
-`compact` publishes 14 workflow tools and retrieves individual contracts through `pro_tool_help`. Native CAD steps remain available through `pro_run_plan`. `full` publishes all 123 tools and is the server default; generated client snippets select `compact`.
+Generated client snippets select `live`. Choose another profile with `python scripts/configure_clients.py --tool-profile compact` or `full`.
 
 ## Workflow examples
+
+### Build a bracket in one call
+
+**Tool:** `pro_build`
+
+```json
+{"new": "part", "steps": [
+  {"id": "plate", "tool": "add_box", "arguments": {"width_mm": 80, "height_mm": 60, "depth_mm": 8, "name": "Plate"}},
+  {"id": "holes", "tool": "add_hole", "arguments": {"diameter_mm": 6, "points_mm": [[10, 10], [70, 10], [10, 50], [70, 50]], "name": "Holes"}},
+  {"id": "round", "tool": "add_fillet", "arguments": {"radius_mm": 4, "edges": "z", "name": "Fillet"}}
+]}
+```
+
+**Result:** The new part, its volume, mass and bounds, the dimension names of each step, a small picture and a checkpoint. All steps are checked before the first one runs.
+
+Then change it with `pro_edit`, for example `{"set": {"Plate.depth": 10}}`, and take that back with `pro_undo`. An existing document needs `allow_edit=true` together with its name.
+
+### Ask the doctor
+
+```powershell
+.\.venv\Scripts\python.exe -m solidworks_mcp_pro --doctor --live
+```
+
+The tool `pro_doctor` with `{"scope": "full"}` gives the same report to the assistant. `fix=safe` repairs only what needs no decision; everything else is left to you. The doctor never starts SOLIDWORKS.
+
+### Change a SOLIDWORKS setting
+
+**Tool:** `pro_settings`
+
+```json
+{"action": "set", "values": {"save_reminder_interval": 15}, "dry_run": false}
+```
+
+Without `dry_run: false` the call only shows what would change. The answer has a `backup_id`; `{"action": "restore", "backup_id": "...", "dry_run": false}` brings the old value back.
 
 ### 1. Verify design requirements
 
@@ -215,9 +261,9 @@ Concise responses retain counts, failures, cleanup and report links. Full eviden
 
 ## Verification
 
-**0.8.0: 2,003 local Windows tests passed**, alongside Ruff. These are offline unit tests with fakes; 0.8.0 has had no live SOLIDWORKS acceptance run. The GitHub matrix covers Windows/Linux with Python 3.11–3.13, plus a Windows wheel build that runs `twine check` and the installed `--selftest --offline`; Windows COM contracts are skipped on Linux.
+**0.9.0 is checked by offline unit tests with fakes and by Ruff.** It has had no live SOLIDWORKS acceptance run. The GitHub matrix covers Windows/Linux with Python 3.11–3.13, plus a Windows wheel build that runs `twine check` and the installed `--selftest --offline`; Windows COM contracts are skipped on Linux.
 
-**v0.7.0 live evidence:** all 88 distinct CAD tools had passing native fixtures, combining the full catalogue run and a disclosed focused UI-restoration retest, with the independent engine tested with the external CAD MCP package uninstalled. [Exact coverage and evidence](docs/validation-v0.7.0.md).
+**v0.7.0 live evidence:** all 88 CAD tools of that version had passing native fixtures, combining the full catalogue run and a disclosed focused UI-restoration retest, with the independent engine tested with the external CAD MCP package uninstalled. [Exact coverage and evidence](docs/validation-v0.7.0.md).
 
 Real v0.7.0 acceptance on **SOLIDWORKS 2026 SP4.1** checked analytic plate volume, an intentionally failing requirement, three isolated variants, assembly bounds/clearance/mass, add-in renders, project-camera shot packs, and verified cleanup. This is evidence for the documented fixture and installation, not universal CAD or renderer compatibility.
 
@@ -227,7 +273,14 @@ Real v0.7.0 acceptance on **SOLIDWORKS 2026 SP4.1** checked analytic plate volum
 .\.venv\Scripts\python.exe scripts\smoke_stdio.py
 ```
 
-Native opt-in acceptance uses newly generated scratch documents and requires an initially empty running SOLIDWORKS session:
+The live cases of 0.9.0 need an open SOLIDWORKS. They work only on documents they create, restore the settings they change and write a JSON receipt:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\validate_live_090.py --list
+.\.venv\Scripts\python.exe scripts\validate_live_090.py --confirm-live
+```
+
+The earlier native acceptance uses newly generated scratch documents and requires an initially empty running SOLIDWORKS session:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\validate_render_live.py --live --load-addin --output artifacts\render-check-new
@@ -254,6 +307,7 @@ Native opt-in acceptance uses newly generated scratch documents and requires an 
 - Request-ID replay protection and last-known operation status persist in `<workspace>/operations.jsonl`. After a restart or uncertain timeout, inspect native state before resubmitting.
 - Model identity, dimension names, tolerances, material choices, and movement targets must be explicit. Measurements do not establish manufacturing correctness.
 - Native scene/RealView behavior depends on the local installation. RGB readback does not prove Visualize `.p2m` fidelity.
+- Checkpoints of `pro_undo` work in parts, live in memory and end with the document or the server.
 - The connection doctor checks identity and catalogue evidence; it does not start CAD. An offline doctor report cannot establish another chat's live connection.
 
 Outputs default to `Documents/Solidworks-MCP-PRO`. Override with `SW_MCP_PRO_WORKSPACE`; generated client snippets use the checkout's `artifacts/` directory.

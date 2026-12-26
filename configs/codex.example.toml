@@ -2,7 +2,7 @@
 # Prefer scripts/configure_clients.py to generate the exact absolute paths.
 [mcp_servers.solidworks-pro]
 command = "C:/path/to/Solidworks-MCP-PRO/.venv/Scripts/python.exe"
-args = ["-m", "solidworks_mcp_pro", "--tool-profile", "compact"]
+args = ["-m", "solidworks_mcp_pro", "--tool-profile", "live"]
 cwd = "C:/path/to/Solidworks-MCP-PRO"
 startup_timeout_sec = 30
 tool_timeout_sec = 180

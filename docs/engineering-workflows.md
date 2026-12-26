@@ -1,7 +1,8 @@
-# Engineering and product-shot workflows — v0.7.0
+# Engineering and product-shot workflows
 
-These tools are published in both `full` and `compact`. The current catalogues
-contain 123 tools (88 independent CAD + 35 PRO) and 14 workflows respectively.
+These tools came with v0.7.0 and are published in `full` and `compact`; in `live`
+they run through `pro_call`. There are 136 tools (94 native CAD + 42 PRO): `full`
+lists 135 of them, `compact` 20 and `live` 11.
 Use `pro_tool_help` for the exact machine-readable schema.
 
 Call the native `get_status` first to attach to an already running SOLIDWORKS
@@ -13,7 +14,7 @@ or implicitly attach to CAD. Renderer loading is explicit through
 
 `pro_connection_doctor(include_client_configs=false)` reports the identity of
 the Python process serving that request and compares its actual published tools
-with its full/compact catalogue. It does not attach to CAD. Optional conventional
+with the catalogue of its profile (`full`, `compact` or `live`). It does not attach to CAD. Optional conventional
 client-file inspection reads allowlisted command identity/profile fields, never
 executes those commands, and omits raw args, environment values and parser errors.
 
@@ -25,7 +26,8 @@ The standalone module is useful before connecting:
 
 Without a supplied catalogue observation it returns `incomplete`, not evidence
 that a different chat is connected. Exit codes are 0 ready, 1 mismatch, 2
-incomplete/invalid input. The legacy `--doctor` dependency report is unchanged.
+incomplete/invalid input. To find out what is wrong with an
+installation, use `pro_doctor` or `--doctor` instead.
 Reinstall the actual environment when distribution metadata differs from source;
 do not hide the mismatch by changing the reported version.
 
@@ -174,7 +176,7 @@ Variant execution and shot packs return a running `operation_id`; poll
 `pro_operation(wait_seconds=20)`. Fetch images once through `pro_result`.
 Presentation-only `result_view` is excluded from operation identity; conflicting
 execution arguments with the same request ID are rejected. A variant dry run
-does not consume the execution request key. Replay remains process-local.
+does not consume the execution request key. Replay protection is kept in the workspace journal.
 
 All native work stays serialized on the existing COM STA under the PRO lease.
 Request timeout/cancellation is not evidence that native work stopped; do not
