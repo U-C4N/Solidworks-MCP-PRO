@@ -1,7 +1,7 @@
 # Independent native SOLIDWORKS engine
 
-All 88 compatibility tool handlers are implemented inside this package. No
-external CAD MCP engine is imported. Native COM bindings are generated from
+Every native tool handler is implemented inside this package. No external CAD
+MCP engine is imported. Native COM bindings are generated from
 the installed SOLIDWORKS SDK. Public inputs/measurements use mm, degrees and kg;
 native calculations use metres/radians/SI and are converted explicitly.
 

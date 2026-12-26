@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from solidworks_mcp_pro import connection_doctor as doctor
-from solidworks_mcp_pro.profiles import COMPACT_TOOLS
+from solidworks_mcp_pro.profiles import COMPACT_TOOLS, LIVE_TOOLS
 
 
 @pytest.fixture
@@ -118,6 +118,16 @@ def test_full_catalogue_detects_missing_unexpected_and_duplicate_tools():
     assert report["missing_tools"] == ["new_part", "pro_render_job"]
     assert report["unexpected_tools"] == ["doc_new"]
     assert report["duplicate_tools"] == ["pro_capabilities"]
+
+
+def test_live_profile_is_known_and_full_leaves_pro_call_out(tmp_path):
+    assert doctor.compare_tool_catalogue("live", sorted(LIVE_TOOLS))["comparison"] == "match"
+    report = doctor.compare_tool_catalogue("full", ["new_part", "pro_result"],
+        native_tools=["new_part"], pro_tools=["pro_result", "pro_call"])
+    assert report["comparison"] == "match" and report["expected_count"] == 2
+    server = doctor.inspect_client_config(write_config(tmp_path, {
+        "command": "python", "args": ["-m", "solidworks_mcp_pro", "--tool-profile", "live"]}))["servers"][0]
+    assert server["tool_profile"] == "live" and not server["invalid_profile"]
 
 
 def test_native_catalogue_does_not_masquerade_as_pro(environment):

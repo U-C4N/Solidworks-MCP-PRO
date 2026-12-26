@@ -11,13 +11,10 @@ from .worker import StaWorker, annotate_current
 
 
 INSTRUCTIONS = (
-    "Independent SolidWorks MCP PRO native engine. Public units are millimetres, degrees and kilograms. "
-    "The default box profile is on Front (XY), extruded along +Z; SOLIDWORKS world up is +Y. "
-    "Call get_status to attach to running CAD. Create new documents for modeling. "
-    "Existing documents require explicit allow_edit=true on open_part/open_assembly/activate_document. "
-    "Tools use the exact active target and never silently retarget another document. "
-    "Read native failures, postconditions, rollback scope and measurements. Do not repeat uncertain operations. "
-    "Entity IDs expire after model/configuration changes. Read solidworks://guide."
+    "Native engine: units are mm, degrees and kg. The box profile is on Front (XY), extruded along +Z; world up is +Y. "
+    "Call get_status to attach to running CAD. Model in new documents; an existing one needs allow_edit=true on "
+    "open_part/open_assembly/activate_document. Tools never silently retarget another document. "
+    "Entity IDs expire after model changes. Geometry conventions: solidworks://guide."
 )
 
 

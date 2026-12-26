@@ -20,7 +20,7 @@ import tomllib
 from typing import Iterable
 
 from . import __version__
-from .profiles import COMPACT_TOOLS, PROFILES
+from .profiles import COMPACT_TOOLS, LIVE_TOOLS, PROFILES, published
 
 
 MAX_CONFIG_BYTES = 2 * 1024 * 1024
@@ -126,25 +126,29 @@ def compare_tool_catalogue(
     """Compare supplied observations; never discover a server by launching it."""
     if tool_profile not in PROFILES:
         raise ValueError("tool_profile must be " + " or ".join(PROFILES))
-    published = _tool_names(published_tools)
+    observed = _tool_names(published_tools)
     native, pro = _tool_names(native_tools), _tool_names(pro_tools)
-    expected = _tool_names(COMPACT_TOOLS if compact_tools is None else compact_tools) if tool_profile == "compact" else (
-        native + pro if native is not None and pro is not None else None
-    )
+    if tool_profile == "compact":
+        expected = _tool_names(COMPACT_TOOLS if compact_tools is None else compact_tools)
+    elif tool_profile == "live":
+        expected = _tool_names(LIVE_TOOLS)
+    else:
+        expected = ([name for name in native + pro if published(name, tool_profile)]
+                    if native is not None and pro is not None else None)
     result = {
         "tool_profile": tool_profile,
-        "observation_supplied": published is not None,
+        "observation_supplied": observed is not None,
         "expected_count": len(set(expected)) if expected is not None else None,
-        "published_count": len(published) if published is not None else None,
+        "published_count": len(observed) if observed is not None else None,
         "comparison": "unverified",
         "missing_tools": [], "unexpected_tools": [], "duplicate_tools": [],
     }
-    if published is not None:
-        result["duplicate_tools"] = sorted(name for name in set(published) if published.count(name) > 1)
-        result["contains_pro_tools"] = any(name.startswith("pro_") for name in published)
-    if published is not None and expected is not None:
-        result["missing_tools"] = sorted(set(expected) - set(published))
-        result["unexpected_tools"] = sorted(set(published) - set(expected))
+    if observed is not None:
+        result["duplicate_tools"] = sorted(name for name in set(observed) if observed.count(name) > 1)
+        result["contains_pro_tools"] = any(name.startswith("pro_") for name in observed)
+    if observed is not None and expected is not None:
+        result["missing_tools"] = sorted(set(expected) - set(observed))
+        result["unexpected_tools"] = sorted(set(observed) - set(expected))
         result["comparison"] = "match" if not any(result[key] for key in (
             "missing_tools", "unexpected_tools", "duplicate_tools"
         )) else "mismatch"

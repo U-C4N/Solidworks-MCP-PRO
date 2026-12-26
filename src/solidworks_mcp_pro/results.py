@@ -53,7 +53,7 @@ def summarize(data: dict, *, details: tuple[str, str] | None = None) -> dict:
         "manifest_path", "manifest_uri", "contact_sheet", "manifest", "ranked_variants",
         "best_variant", "planned_variant_count", "source_document_unchanged", "state_unchanged",
         "render_route", "hint", "retryable", "mutation_started", "field", "request_key_released",
-        "worker", "failed_step", "completed_steps", "request_id", "plan_code",
+        "worker", "failed_step", "completed_steps", "request_id", "plan_code", "image", "max_px",
     }
     result = {key: deepcopy(value) for key, value in data.items() if key in fields}
     # Preserve actionable failures even if the operation stopped before producing
@@ -82,6 +82,9 @@ def summarize(data: dict, *, details: tuple[str, str] | None = None) -> dict:
         elif data["steps"] and all(isinstance(step, dict) and "tool" in step and "ok" in step
                                    for step in data["steps"]):
             result["step_results"] = step_receipts(data["steps"])
+            # One row per step already says how many there were.
+            for key in ("step_count", "idempotency_scope"):
+                result.pop(key, None)
     if isinstance(data.get("operations"), list):
         result["operations"] = deepcopy(data["operations"][:20])
         result["operation_count"] = len(data["operations"])

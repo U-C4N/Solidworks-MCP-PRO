@@ -5,7 +5,7 @@
  },
  {
   "name": "pro_run_plan",
-  "sha256": "b53b21b4facff96980d33b347aa56cbb20843db450782b3157d9e07e371ac67f"
+  "sha256": "57b32338af1aadf301437d33a7e5fc61260f2a5547470f195129bf2373f36de2"
  },
  {
   "name": "pro_operations",
@@ -33,7 +33,7 @@
  },
  {
   "name": "pro_capture_view",
-  "sha256": "aff474ae30339e302380c28df7d641bd5bf868748d409c16eb0de914c3f65ae9"
+  "sha256": "82a3809360f9298a03f6e53a743106a42fc060307801b8924123008a92b74b07"
  },
  {
   "name": "pro_verify_volume",
@@ -117,11 +117,11 @@
  },
  {
   "name": "pro_result",
-  "sha256": "6fc576df4907d82ba6fd2b4b2dc213d909a59fb40f234be1a4478ce6165d419f"
+  "sha256": "b5951fe5a3dc748a7b28ce9108d571d4d7f5d9f6ce000853830b53e408a52816"
  },
  {
   "name": "pro_tool_help",
-  "sha256": "d00fa50ef02df6426f7597d843866b44c53ca0cfe60488486b045671453a78d6"
+  "sha256": "c805cdd1dfcc2486503172a92ea190c27b9e5e427f5f3f3f6ea802e715eba521"
  },
  {
   "name": "pro_connection_doctor",

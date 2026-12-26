@@ -37,15 +37,19 @@ async def run(live=False, render=False):
                 assert (await session.read_resource("solidworks-pro://guide")).contents
                 print(f"Protocol initialize / {len(catalog.tools)} tools / prompts / guide: PASS", flush=True)
 
+                def payload(result):
+                    # A result that carries an image has only its JSON text.
+                    if result.structuredContent is not None:
+                        return result.structuredContent
+                    return json.loads(next(c.text for c in result.content if c.type == "text"))
+
                 async def call(name, args=None, *, allow_error=False):
                     result = await session.call_tool(name, args or {})
-                    data = result.structuredContent
-                    if data is None:
-                        data = json.loads(next(c.text for c in result.content if c.type == "text"))
+                    data = payload(result)
                     while data.get("operation_status") == "running":
                         print(f"{name}: running {data['operation_id']}", flush=True)
                         result = await session.call_tool("pro_operation", {"operation_id": data["operation_id"], "wait_seconds": 10})
-                        data = result.structuredContent
+                        data = payload(result)
                     records.append({"tool": name, "arguments": args or {}, "result": data,
                                     "content_types": [c.type for c in result.content]})
                     label = "EXPECTED REJECTION" if result.isError and allow_error else ("FAIL" if result.isError else "PASS")

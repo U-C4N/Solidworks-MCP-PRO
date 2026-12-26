@@ -2,47 +2,16 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 
-SERVER_NAME = "solidworks-pro"
+# The snippets come from this checkout, whether or not the package is installed.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-
-def toml_string(value: str) -> str:
-    """Encode a TOML basic string, including Windows separators and Unicode."""
-    if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
-        raise ValueError("Paths containing unpaired Unicode surrogates cannot be configured")
-    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
-
-
-def render_configurations(python: str, workspace: str, cwd: str, *, tool_profile: str = "compact") -> dict[str, str]:
-    """Render independent Codex, Claude Desktop, and Claude Code snippets."""
-    if tool_profile not in {"compact", "full"}:
-        raise ValueError("tool_profile must be compact or full")
-    arguments = ["-m", "solidworks_mcp_pro", "--tool-profile", tool_profile]
-    environment = {"SW_MCP_PRO_WORKSPACE": workspace}
-    server = {"command": python, "args": arguments, "env": environment}
-    toml = "\n".join([
-        "# Generated snippet. Merge this table into your Codex config.toml.",
-        f"[mcp_servers.{SERVER_NAME}]",
-        f"command = {toml_string(python)}",
-        "args = [" + ", ".join(toml_string(arg) for arg in arguments) + "]",
-        f"cwd = {toml_string(cwd)}",
-        "startup_timeout_sec = 30",
-        "tool_timeout_sec = 180",
-        "",
-        f"[mcp_servers.{SERVER_NAME}.env]",
-        f"SW_MCP_PRO_WORKSPACE = {toml_string(workspace)}",
-        "",
-    ])
-    return {
-        "codex.toml": toml,
-        "claude-desktop.json": json.dumps({"mcpServers": {SERVER_NAME: server}}, indent=2, ensure_ascii=False) + "\n",
-        "claude-code.json": json.dumps({"mcpServers": {SERVER_NAME: {"type": "stdio", **server}}}, indent=2, ensure_ascii=False) + "\n",
-    }
+from solidworks_mcp_pro.client_snippets import render_configurations, toml_string  # noqa: E402,F401
+from solidworks_mcp_pro.profiles import PROFILES  # noqa: E402
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -59,7 +28,7 @@ def _atomic_write(path: Path, content: str) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def generate_configs(root: Path, output: Path | None = None, *, tool_profile: str = "compact") -> dict[str, Path]:
+def generate_configs(root: Path, output: Path | None = None, *, tool_profile: str = "live") -> dict[str, Path]:
     """Write only the three generated snippet files under output (default artifacts/configs)."""
     root = Path(root).resolve()
     destination = Path(output).resolve() if output is not None else root / "artifacts" / "configs"
@@ -74,7 +43,7 @@ def generate_configs(root: Path, output: Path | None = None, *, tool_profile: st
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Destination for generated snippets (default: repository/artifacts/configs)")
-    parser.add_argument("--tool-profile", choices=("compact", "full"), default="compact")
+    parser.add_argument("--tool-profile", choices=PROFILES, default="live")
     args = parser.parse_args(argv)
     result = generate_configs(Path(__file__).resolve().parents[1], args.output, tool_profile=args.tool_profile)
     # Windows redirected consoles can use a legacy code page. Files still use

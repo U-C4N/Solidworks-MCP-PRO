@@ -6,7 +6,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 import hashlib
-from importlib import metadata, resources
+from importlib import metadata
 import json
 from pathlib import Path
 import platform
@@ -25,6 +25,7 @@ from .envelope import normalize_failure
 from .native.catalogue import READ_ONLY
 from .operations import OperationRegistry
 from .profiles import PROFILES, published
+from .publish import guide_index, guide_text, guide_topics, image_size, lean_tool, shrink_image
 from .storage import ArtifactStore, CadLease, default_workspace
 from .tool_registry import REGISTRY
 from .visualization import build_viewer, render_svg
@@ -39,6 +40,38 @@ from . import tools_assembly, tools_core, tools_visualize, tools_workflows  # no
 LOCK_FREE = frozenset(spec.name for spec in REGISTRY.values() if spec.lock_free is True)
 REQUEST_KEY_LIMIT = 4096
 LOCK_SLICE_SECONDS = 1.0
+# All images of one reply together, before base64: some clients close the
+# connection on a message of about 8 MiB.
+INLINE_IMAGE_BYTES = 4 * 1024 * 1024
+INLINE_IMAGE_PX = 1568
+GUIDE = "solidworks-pro://guide"
+
+RULES = (
+    "Edit tools change only documents this server created or opened with allow_edit=true; pass allow_edit=true to adopt "
+    "the active document when its path equals document_path. "
+    "Failures carry code, message, hint, retryable and mutation_started: follow the hint. On NATIVE_WORKER_STALLED ask "
+    "the user to close any SOLIDWORKS dialog, then retry. "
+    "Poll a running operation with pro_operation wait_seconds=20, never resubmit it. "
+)
+WORKFLOWS = (
+    "pro_run_plan runs several native steps (dry run first); pro_tool_help finds tools (query) and returns their schemas "
+    "(tools). pro_capture_view shows the model. pro_render_job makes a diagnosed preview and final; pro_shot_pack several "
+    "formats; pro_validate_design checks explicit requirements; pro_variant_study compares saved-part alternatives. "
+    "Fetch one final image with pro_result kind=image. "
+    "pro_repair plans first; apply only after a separate user instruction. "
+)
+LIVE_LOOP = (
+    "Work with the user on the open model in a loop: pro_context reads the document, dimensions and selection; pro_build "
+    "creates a part in one call; pro_edit changes dimensions; pro_undo returns to a checkpoint. Look at the result with "
+    "pro_capture_view. Every other tool runs through pro_call: find it with pro_tool_help query, read its schema "
+    "with pro_tool_help tools, then call pro_call {tool, arguments}. "
+)
+
+
+def instructions(profile: str, native: str) -> str:
+    return ("SolidWorks MCP PRO drives SOLIDWORKS through its own native engine. "
+            f"{LIVE_LOOP if profile == 'live' else WORKFLOWS}{RULES}"
+            f"Guide index: {GUIDE}; one section: pro_tool_help topic.\n{native}")
 
 
 def pro_tools() -> list[types.Tool]:
@@ -62,24 +95,13 @@ class ProApplication:
         # request key -> sha256 of its canonical payload, oldest first.
         self.request_payloads: OrderedDict[str, str] = OrderedDict()
         self.summary_operations: set[str] = set()
+        # Native operations started through pro_call: polls show them whole too.
+        self.whole_operations: set[str] = set()
         self.detail_artifacts: dict[str, tuple[str, str]] = {}
         self.operation_stages: dict[str, dict] = {}
         self.all_tools: dict[str, types.Tool] = {}
-        self.server = Server("solidworks-mcp-pro", version=__version__, instructions=(
-            "SolidWorks MCP PRO uses its own independent native SOLIDWORKS engine. "
-            "Read solidworks-pro://guide. All native geometry uses mm/degrees. "
-            "Use pro_render_job for a diagnosed preview-and-final workflow. "
-            "Use pro_connection_doctor to identify this server; pro_validate_design for explicit acceptance checks, "
-            "pro_variant_study for isolated saved-part alternatives and pro_shot_pack for multi-format native renders. "
-            "Poll pro_operation with wait_seconds=20; fetch one final image through pro_result. "
-            "pro_repair plans first; apply only after a separate user instruction. "
-            "pro_tool_help exposes exact schemas for native steps in pro_run_plan; call it without tool for the grouped catalogue. "
-            "PRO edit tools change only documents this server opened; pass allow_edit=true to adopt the active "
-            "document when its path equals document_path. "
-            "Failures carry code, message, hint, retryable and mutation_started; on NATIVE_WORKER_STALLED wait, "
-            "close any SOLIDWORKS dialog, then retry. "
-            "A running operation must be polled, never retried.\n"
-            + backend.instructions))
+        self.server = Server("solidworks-mcp-pro", version=__version__,
+                             instructions=instructions(tool_profile, backend.instructions))
 
     async def initialize(self):
         native = await self.backend.list_tools()
@@ -108,15 +130,21 @@ class ProApplication:
 
         @self.server.list_tools()
         async def list_tools():
-            return self.tools
+            return [lean_tool(tool) for tool in self.tools]
 
         @self.server.call_tool(validate_input=False)
         async def call_tool(name, arguments):
-            return await self.call(name, arguments)
+            result = await self.call(name, arguments)
+            if any(isinstance(block, types.ImageContent) for block in result.content):
+                # Codex drops every content block, images included, when
+                # structured content is present. The JSON text says the same.
+                return result.model_copy(update={"structuredContent": None})
+            return result
 
         @self.server.list_resources()
         async def list_resources():
-            return [types.Resource(uri="solidworks-pro://guide", name="PRO guide", mimeType="text/markdown"),
+            return [types.Resource(uri=GUIDE, name="PRO guide index", mimeType="text/markdown"),
+                    types.Resource(uri=GUIDE + "/all", name="PRO guide, all topics", mimeType="text/markdown"),
                     types.Resource(uri="solidworks://guide", name="Native CAD guide", mimeType="text/markdown")] + [
                 types.Resource(uri="solidworks-pro://artifact/" + key, name=key, mimeType=mime)
                 for key, (_, mime) in list(self.store.items.items())]
@@ -124,8 +152,14 @@ class ProApplication:
         @self.server.read_resource()
         async def read_resource(uri):
             address = str(uri)
-            if address == "solidworks-pro://guide":
-                return [ReadResourceContents(resources.files("solidworks_mcp_pro").joinpath("guide.md").read_text(encoding="utf-8"), "text/markdown")]
+            if address == GUIDE:
+                return [ReadResourceContents(guide_index(), "text/markdown")]
+            if address.startswith(GUIDE + "/"):
+                pages = {**guide_topics(), "all": guide_text()}
+                topic = address[len(GUIDE) + 1:]
+                if topic not in pages:
+                    raise ValueError("Unknown guide topic; use one of " + ", ".join(pages))
+                return [ReadResourceContents(pages[topic], "text/markdown")]
             if address == "solidworks://guide":
                 return [ReadResourceContents(self.backend.guide(), "text/markdown")]
             prefix = "solidworks-pro://artifact/"
@@ -220,7 +254,8 @@ class ProApplication:
                 self.request_payloads.popitem(last=False)
         return key
 
-    async def call(self, name: str, arguments: dict) -> types.CallToolResult:
+    async def call(self, name: str, arguments: dict, *, whole: bool = False) -> types.CallToolResult:
+        """Validate, run and present one tool call; whole=True never summarises the reply."""
         try:
             if name not in self.schemas:
                 raise ValueError("Unknown tool: " + name)
@@ -229,19 +264,31 @@ class ProApplication:
             # instance validation: only schema compilation is cached.
             arguments = normalize_args(name, arguments)
             self._validators[name].validate(arguments)
-            data = normalize_failure(await self._dispatch(name, arguments))
+            data = await self._dispatch(name, arguments)
+            if isinstance(data, types.CallToolResult):
+                # pro_call: the target already went through this whole path.
+                return data
+            data = normalize_failure(data)
             spec = REGISTRY.get(name)
             workflow = spec is not None and spec.workflow
             operation_id = data.get("operation_id")
-            if operation_id and (workflow or self.tool_profile == "compact"):
-                self.summary_operations.add(operation_id)
+            # The live profile reaches native tools only by name; their reply
+            # is the answer the caller asked for.
+            brief = self.tool_profile == "compact" or (self.tool_profile == "live" and spec is not None)
+            if name == "pro_operation" and operation_id in self.whole_operations:
+                brief = False
+            whole = whole or (spec is None and self.tool_profile == "live")
+            asked = name == "pro_run_plan" and arguments.get("result_view") == "summary"
+            if operation_id and (workflow or brief or whole or asked):
+                (self.whole_operations if whole else self.summary_operations).add(operation_id)
                 retained = {item["operation_id"] for item in self.registry.list_recent()}
                 self.summary_operations.intersection_update(retained)
+                self.whole_operations.intersection_update(retained)
                 self.detail_artifacts = {key: value for key, value in self.detail_artifacts.items() if key in retained}
                 self.operation_stages = {key: value for key, value in self.operation_stages.items() if key in retained}
-            summary = (self.tool_profile == "compact" or workflow
+            summary = (brief or workflow
                        or (name == "pro_operation" and operation_id in self.summary_operations))
-            if spec is not None and spec.raw:
+            if whole or (spec is not None and spec.raw):
                 summary = False
             if "result_view" in arguments:
                 summary = arguments["result_view"] == "summary"
@@ -255,6 +302,9 @@ class ProApplication:
                 data = self._summary(data, name)
                 if requested_images:
                     data["image_artifacts"] = requested_images
+            if include_images and data.get("image_artifacts"):
+                # Scaling a large render takes a while; other calls go on.
+                return await asyncio.to_thread(self._result, data)
             return self._result(data, include_images=include_images)
         except Exception as exc:
             message = exc.message if isinstance(exc, ValidationError) else str(exc)
@@ -294,24 +344,29 @@ class ProApplication:
     def _result(self, data: dict, *, include_images: bool = True) -> types.CallToolResult:
         data = dict(data)
         images = []
+        sizes = []
         warnings = []
-        remaining_bytes = 10 * 1024 * 1024
+        remaining_bytes = INLINE_IMAGE_BYTES
+        max_px = data.get("max_px", INLINE_IMAGE_PX)
         # Only artifacts registered by this process can become inline image data.
         for key in data.get("image_artifacts", []) if include_images else []:
             try:
-                registered = self.store.items.get(key)
-                if registered is not None and registered[0].stat().st_size > remaining_bytes:
-                    warnings.append(f"{key}: exceeds the 10 MiB inline image budget; use the local output file.")
-                    continue
                 raw, mime = self.store.read(key)
                 if mime in ("image/png", "image/jpeg"):
+                    source = image_size(raw)
+                    raw, width, height = shrink_image(raw, max_px)
                     if len(raw) > remaining_bytes:
-                        warnings.append(f"{key}: exceeds the 10 MiB inline image budget; use the local output file.")
+                        warnings.append(f"{key}: exceeds the {INLINE_IMAGE_BYTES // (1024 * 1024)} MiB inline image "
+                                        "budget; ask for a smaller max_px or use the local output file.")
                         continue
                     remaining_bytes -= len(raw)
+                    sizes.append({"width": width, "height": height,
+                                  "source_width": source[0], "source_height": source[1]})
                     images.append(types.ImageContent(type="image", data=base64.b64encode(raw).decode("ascii"), mimeType=mime))
             except (OSError, ValueError, TypeError) as exc:
                 warnings.append(f"{key}: image attachment unavailable: {exc}")
+        if len(sizes) == 1:
+            data["image"] = sizes[0]
         if warnings:
             data["attachment_warnings"] = list(data.get("attachment_warnings", [])) + warnings
         content = [types.TextContent(type="text", text=json.dumps(data, ensure_ascii=False, allow_nan=False,
@@ -430,7 +485,7 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--connection-doctor", action="store_true", help="print local identity/profile report without CAD; use pro_connection_doctor for the live catalogue")
     parser.add_argument("--workspace", type=Path, default=default_workspace())
     parser.add_argument("--tool-profile", choices=PROFILES, default="full",
-                        help="compact exposes workflows and on-demand tool help; full preserves all tools")
+                        help="full lists all tools; compact the workflows; live a short list for working on the open model")
     args = parser.parse_args(argv)
     if args.offline and not args.selftest:
         parser.error("--offline is only valid with --selftest")

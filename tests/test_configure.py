@@ -25,7 +25,7 @@ def test_config_round_trip_escaping(root):
     contents = configure.render_configurations(python, workspace, root)
     codex = tomllib.loads(contents["codex.toml"])["mcp_servers"]["solidworks-pro"]
     assert codex["command"] == python
-    assert codex["args"] == ["-m", "solidworks_mcp_pro", "--tool-profile", "compact"]
+    assert codex["args"] == ["-m", "solidworks_mcp_pro", "--tool-profile", "live"]
     assert codex["cwd"] == root
     assert codex["env"]["SW_MCP_PRO_WORKSPACE"] == workspace
     for filename in ["claude-desktop.json", "claude-code.json"]:
@@ -67,6 +67,19 @@ def test_cli_custom_output_and_idempotence(tmp_path):
     subprocess.run(command, capture_output=True, text=True, check=True)
     assert before == {path.name: path.read_bytes() for path in output.iterdir()}
     assert "settings were not edited" in first.stdout
+
+
+def test_every_profile_can_be_asked_for_and_the_script_needs_no_installed_package(tmp_path):
+    for profile in ("full", "compact", "live"):
+        content = configure.render_configurations("py", "w", "c", tool_profile=profile)["claude-code.json"]
+        assert json.loads(content)["mcpServers"]["solidworks-pro"]["args"][-1] == profile
+    with pytest.raises(ValueError, match="tool_profile"):
+        configure.render_configurations("py", "w", "c", tool_profile="tiny")
+    # -S leaves out site-packages, so neither the package nor its dependencies are there.
+    output = tmp_path / "out"
+    subprocess.run([sys.executable, "-S", str(SCRIPT), "--output", str(output), "--tool-profile", "compact"],
+                   capture_output=True, text=True, check=True)
+    assert '"compact"' in (output / "claude-code.json").read_text(encoding="utf-8")
 
 
 def test_static_examples_are_valid():

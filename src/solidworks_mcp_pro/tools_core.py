@@ -2,18 +2,52 @@
 from __future__ import annotations
 
 import asyncio
+from difflib import get_close_matches
 import math
 from pathlib import Path
+import re
 
 from . import __version__
 from .fast_tools import REQUEST, STRING, VIEW, object_schema
 from .profiles import COMPACT_TOOLS
-from .tool_registry import CHANGES, READS, WRITES, pro_tool
+from .publish import guide_topics, lean_tool
+from .tool_registry import CHANGES, READS, REGISTRY, WRITES, pro_tool
 from .visualization import inspect_stl
 
 
 ERROR_ENVELOPE = ["code", "message", "hint", "retryable", "mutation_started", "field"]
 WAIT = {"type": "number", "minimum": 0, "maximum": 20, "default": 0}
+CAPTURE_PX, RESULT_PX = 1024, 1568
+
+
+def max_px(default: int) -> dict:
+    return {"type": "integer", "minimum": 256, "maximum": 2576, "default": default,
+            "description": "Long side of the attached image."}
+
+
+def unknown_tool(app, name: str) -> dict:
+    close = get_close_matches(name, app.all_tools, n=3)
+    return {"ok": False, "code": "UNKNOWN_TOOL", "error": f"There is no tool named {name[:128]!r}.",
+            "hint": "Use a name from did_you_mean, or search with pro_tool_help query.",
+            "tool": name[:128], "did_you_mean": close, "mutation_started": False}
+
+
+def find_tools(app, query: str, limit: int = 8) -> list[dict]:
+    """Tools that contain the words of query: by hits in the name and how much of it they cover, then description."""
+    words = {word.removesuffix("s") if len(word) > 3 else word for word in re.findall(r"\w+", query.lower())}
+    ranked = []
+    for tool in app.all_tools.values():
+        name, text = tool.name.lower(), (tool.description or "").lower()
+        in_name, in_text = (sum(word in place for word in words) for place in (name, text))
+        if in_name or in_text:
+            covered = sum(len(word) for word in words if word in name) / len(name)
+            ranked.append((-in_name, -covered, -in_text, name, tool))
+    rows = []
+    for *_, tool in sorted(ranked, key=lambda row: row[:4])[:limit]:
+        summary = re.split(r"(?<=[.;]) ", tool.description or "", maxsplit=1)[0]
+        rows.append({"tool": tool.name, "kind": "pro" if tool.name.startswith("pro_") else "native",
+                     "summary": summary if len(summary) <= 140 else summary[:137] + "..."})
+    return rows
 
 
 @pro_tool(
@@ -63,24 +97,61 @@ async def pro_operation(app, args):
 
 @pro_tool(
     "pro_tool_help",
-    "Get an exact native or PRO tool schema on demand; without tool, list native tools by group, PRO tools and the compact set. Native tools can be used through pro_run_plan; PRO workflows are not plan steps. No CAD call.",
+    "Get exact schemas (tool or tools), find tools by word (query) or read a guide topic; give one of them, or none to list all tools by group. Only native tools can be pro_run_plan steps. No CAD call.",
     object_schema({
         "tool": STRING,
+        "tools": {"type": "array", "minItems": 1, "maxItems": 8, "items": STRING},
+        "query": STRING,
+        "topic": {**STRING, "description": "start, rights, errors, modeling, live, rendering, settings, studies or files."},
     }),
     annotations=READS, lock_free=True, raw=True,
 )
 async def pro_tool_help(app, args):
-    if "tool" not in args:
+    if len(args) > 1:
+        return {"ok": False, "code": "INVALID_ARGUMENT", "error": "Give only one of tool, tools, query and topic.",
+                "mutation_started": False}
+    if "query" in args:
+        return {"ok": True, "query": args["query"], "tools": find_tools(app, args["query"])}
+    if "topic" in args:
+        topics = guide_topics()
+        if args["topic"] not in topics:
+            return {"ok": False, "code": "UNKNOWN_TOPIC", "error": f"The guide has no topic {args['topic'][:128]!r}.",
+                    "hint": "Use one of topics.", "topics": list(topics), "mutation_started": False}
+        return {"ok": True, "topic": args["topic"], "text": topics[args["topic"]]}
+    if not args:
         from .native.catalogue import tool_groups
         return {"ok": True, "groups": tool_groups(),
                 "pro_tools": sorted(t for t in app.all_tools if t.startswith("pro_")),
                 "compact_tools": sorted(COMPACT_TOOLS),
-                "note": "Call pro_tool_help with tool for its exact schema; native tools run through pro_run_plan."}
-    tool = app.all_tools.get(args["tool"])
-    if tool is None:
-        raise ValueError("Unknown tool: " + args["tool"])
-    return {"ok": True, "tool": tool.model_dump(mode="json", by_alias=True, exclude_none=True),
-            "native_plan_step": not tool.name.startswith("pro_")}
+                "note": "Call pro_tool_help with tool or tools for exact schemas; native tools run through pro_run_plan."}
+    names = args.get("tools") or [args["tool"]]
+    unknown = [unknown_tool(app, name) for name in names if name not in app.all_tools]
+    if len(unknown) == len(names):
+        return unknown[0] if len(unknown) == 1 else {**unknown[0], "unknown": unknown}
+    found = [lean_tool(app.all_tools[name]).model_dump(mode="json", by_alias=True, exclude_none=True)
+             for name in names if name in app.all_tools]
+    if "tool" in args:
+        return {"ok": True, "tool": found[0], "native_plan_step": not found[0]["name"].startswith("pro_")}
+    result = {"ok": True, "tools": found}
+    if unknown:
+        result["unknown"] = [{key: row[key] for key in ("tool", "code", "did_you_mean")} for row in unknown]
+    return result
+
+
+@pro_tool(
+    "pro_call",
+    "Run any native or PRO tool by its exact name, with the same checks, rights and reply as a direct call. Find names and schemas with pro_tool_help.",
+    object_schema({"tool": STRING, "arguments": {"type": "object", "default": {}}}, ("tool",)),
+    # The target decides about the lock itself.
+    annotations=CHANGES, lock_free=True, raw=True,
+)
+async def pro_call(app, args):
+    if args["tool"] == "pro_call":
+        return {"ok": False, "code": "PRO_CALL_NESTED", "error": "pro_call cannot call itself.",
+                "hint": "Name the tool you want to run.", "mutation_started": False}
+    if args["tool"] not in app.all_tools:
+        return unknown_tool(app, args["tool"])
+    return await app.call(args["tool"], args.get("arguments", {}), whole=args["tool"] not in REGISTRY)
 
 
 @pro_tool(
@@ -89,7 +160,7 @@ async def pro_tool_help(app, args):
     object_schema({
         "operation_id": STRING,
         "kind": {"type": "string", "enum": ["details", "image"], "default": "details"},
-        "artifact_id": STRING,
+        "artifact_id": STRING, "max_px": max_px(RESULT_PX),
     }, ("operation_id",)),
     annotations=READS, lock_free=True, raw=True,
 )
@@ -112,7 +183,8 @@ async def pro_result(app, args):
         path, mime = app.store.items[key]
         return {"ok": True, "operation_id": args["operation_id"], "path": str(path),
                 "source_operation_ok": result.get("ok"), "operation_status": result.get("operation_status"),
-                "mime_type": mime, "image_artifacts": [key], "uri": "solidworks-pro://artifact/" + key}
+                "mime_type": mime, "image_artifacts": [key], "uri": "solidworks-pro://artifact/" + key,
+                "max_px": args.get("max_px", RESULT_PX)}
     return result
 
 
@@ -132,14 +204,15 @@ async def pro_audit_tail(app, args):
     object_schema({
         "steps": {"type": "array", "minItems": 1, "maxItems": 32, "items": object_schema({"tool": STRING, "arguments": {"type": "object"}}, ("tool", "arguments"))},
         "request_id": REQUEST,
-        "dry_run": {"type": "boolean", "default": True}}, ("steps", "request_id")),
+        "dry_run": {"type": "boolean", "default": True}, "result_view": VIEW}, ("steps", "request_id")),
     annotations=CHANGES, lock_free=lambda args: args.get("dry_run", True),
 )
 async def pro_run_plan(app, args):
     dry_run = args.get("dry_run", True)
     if dry_run:
         return await app.engine.execute(args["steps"], request_id=args["request_id"], dry_run=True)
-    key = app._key("plan", args["request_id"], args)
+    # How the reply is shown is not part of what the plan does.
+    key = app._key("plan", args["request_id"], {name: value for name, value in args.items() if name != "result_view"})
     async def plan():
         # A malformed plan is refused at once instead of queuing for CAD.
         rejected = app.engine.precheck(args["steps"], request_id=args["request_id"])
@@ -188,9 +261,11 @@ async def pro_preview_model(app, args):
 
 @pro_tool(
     "pro_capture_view",
-    "Capture current CAD model and return actual PNG image content to Codex/Claude.",
-    object_schema({"view": {"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom"], "default": "iso"}}),
-    annotations=WRITES,
+    "Capture the current CAD model and return the actual PNG image; the full-size file stays on disk.",
+    object_schema({"view": {"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom"], "default": "iso"},
+        "max_px": max_px(CAPTURE_PX)}),
+    # Never summarised: a summary would leave the image out.
+    annotations=WRITES, raw=True,
 )
 async def pro_capture_view(app, args):
     async def capture():
@@ -199,7 +274,8 @@ async def pro_capture_view(app, args):
         if result.get("ok") is False:
             return result
         uri = app.store.register(path, "image/png")
-        return {"ok": True, "path": str(path), "uri": uri, "image_artifacts": [uri.rsplit("/", 1)[1]]}
+        return {"ok": True, "path": str(path), "uri": uri, "image_artifacts": [uri.rsplit("/", 1)[1]],
+                "max_px": args.get("max_px", CAPTURE_PX)}
     return await app.registry.run("pro_capture_view", lambda: app._locked(capture))
 
 

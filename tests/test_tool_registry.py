@@ -64,12 +64,12 @@ def test_listed_tools_are_copies_of_the_declarations():
 def test_flags_match_080():
     assert server.LOCK_FREE == {
         "pro_capabilities", "pro_operations", "pro_operation", "pro_audit_tail", "pro_tool_help", "pro_result",
-        "pro_inspect_stl", "pro_preview_stl", "pro_connection_doctor", "pro_visualize_render_project"}
+        "pro_inspect_stl", "pro_preview_stl", "pro_connection_doctor", "pro_visualize_render_project", "pro_call"}
     assert fast_tools.NEW_WORKFLOWS == {
         "pro_diagnose", "pro_repair", "pro_colorize", "pro_render_job", "pro_validate_design",
         "pro_variant_study", "pro_shot_pack"}
     assert {spec.name for spec in REGISTRY.values() if spec.raw and spec.name in ORDER_080} == {
-        "pro_capabilities", "pro_tool_help", "pro_result", "pro_connection_doctor"}
+        "pro_capabilities", "pro_tool_help", "pro_result", "pro_connection_doctor", "pro_capture_view"}
     plan = REGISTRY["pro_run_plan"]
     assert plan.skips_lock({}) and plan.skips_lock({"dry_run": True}) and not plan.skips_lock({"dry_run": False})
     assert REGISTRY["pro_result"].skips_lock({}) and not REGISTRY["pro_diagnose"].skips_lock({})
@@ -88,10 +88,11 @@ def test_profiles_need_neither_mcp_nor_com():
     tree = ast.parse((SOURCE / "profiles.py").read_text(encoding="utf-8"))
     imported = [node for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))]
     assert [node for node in imported if getattr(node, "module", None) != "__future__"] == []
-    assert profiles.PROFILES[:2] == ("full", "compact")
+    assert profiles.PROFILES == ("full", "compact", "live")
     assert profiles.published("new_part", "full") and not profiles.published("new_part", "compact")
     assert profiles.published("pro_result", "compact")
-    assert profiles.COMPACT_TOOLS <= set(REGISTRY)
+    assert profiles.COMPACT_TOOLS <= set(REGISTRY) and profiles.LIVE_TOOLS <= set(REGISTRY)
+    assert profiles.published("pro_call", "live") and not profiles.published("pro_call", "full")
     with pytest.raises(ValueError, match="tool_profile"):
         profiles.published("pro_result", "tiny")
 
