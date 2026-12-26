@@ -20,6 +20,7 @@ import tomllib
 from typing import Iterable
 
 from . import __version__
+from .profiles import COMPACT_TOOLS, PROFILES
 
 
 MAX_CONFIG_BYTES = 2 * 1024 * 1024
@@ -79,29 +80,6 @@ def _source_version(path: Path) -> str | None:
     return None
 
 
-def _compact_names() -> set[str] | None:
-    """Read the local compact declaration without importing MCP or COM."""
-    try:
-        tree = ast.parse(_read_text(Path(__file__).with_name("fast_tools.py")))
-        for item in tree.body:
-            if not isinstance(item, ast.Assign) or not any(
-                isinstance(target, ast.Name) and target.id == "COMPACT_TOOLS" for target in item.targets
-            ):
-                continue
-            value = item.value
-            if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-                    and value.func.id == "frozenset" and len(value.args) == 1 and not value.keywords):
-                value = value.args[0]
-            names = ast.literal_eval(value)
-            if isinstance(names, (list, tuple, set, frozenset)) and all(
-                isinstance(name, str) and _TOOL_NAME.fullmatch(name) for name in names
-            ):
-                return set(names)
-    except (OSError, ValueError, SyntaxError, TypeError):
-        pass
-    return None
-
-
 def runtime_identity() -> dict:
     """Describe this Python process, not another client's running MCP process."""
     versions = {}
@@ -146,11 +124,11 @@ def compare_tool_catalogue(
     compact_tools: Iterable | None = None,
 ) -> dict:
     """Compare supplied observations; never discover a server by launching it."""
-    if tool_profile not in {"full", "compact"}:
-        raise ValueError("tool_profile must be full or compact")
+    if tool_profile not in PROFILES:
+        raise ValueError("tool_profile must be " + " or ".join(PROFILES))
     published = _tool_names(published_tools)
     native, pro = _tool_names(native_tools), _tool_names(pro_tools)
-    expected = (_tool_names(compact_tools) if compact_tools is not None else _compact_names()) if tool_profile == "compact" else (
+    expected = _tool_names(COMPACT_TOOLS if compact_tools is None else compact_tools) if tool_profile == "compact" else (
         native + pro if native is not None and pro is not None else None
     )
     result = {
@@ -197,7 +175,7 @@ def _launch_settings(settings: dict) -> dict:
             if value == "--tool-profile" or value.startswith("--tool-profile="):
                 profile_explicit = True
                 candidate = value.partition("=")[2] if "=" in value else server_args[index + 1] if index + 1 < len(server_args) else None
-                if candidate not in {"full", "compact"}:
+                if candidate not in PROFILES:
                     invalid_profile = True
                 else:
                     profile = candidate
@@ -316,8 +294,8 @@ def build_connection_report(
     expected_client_profile: str | None = None,
 ) -> dict:
     """Build a bounded diagnostic; callers supply actual live catalogue evidence."""
-    if expected_client_profile is not None and expected_client_profile not in {"full", "compact"}:
-        raise ValueError("expected_client_profile must be full or compact")
+    if expected_client_profile is not None and expected_client_profile not in PROFILES:
+        raise ValueError("expected_client_profile must be " + " or ".join(PROFILES))
     runtime = runtime_identity()
     catalogue = compare_tool_catalogue(tool_profile, published_tools, native_tools=native_tools,
                                        pro_tools=pro_tools, compact_tools=compact_tools)
@@ -375,8 +353,8 @@ def build_connection_report(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path)
-    parser.add_argument("--tool-profile", choices=("full", "compact"), default="full")
-    parser.add_argument("--expected-client-profile", choices=("full", "compact"))
+    parser.add_argument("--tool-profile", choices=PROFILES, default="full")
+    parser.add_argument("--expected-client-profile", choices=PROFILES)
     parser.add_argument("--client-config", type=Path, action="append", default=[])
     parser.add_argument("--include-default-clients", action="store_true", help="Inspect existing conventional Codex/Claude config files")
     parser.add_argument("--tool-catalogue", type=Path, help="Read a JSON observation with published_tools, and optionally native_tools/pro_tools")

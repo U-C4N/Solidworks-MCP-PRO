@@ -14,6 +14,8 @@ from uuid import uuid4
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from solidworks_mcp_pro.native.catalogue import contracts
+from solidworks_mcp_pro.profiles import published
 from solidworks_mcp_pro.server import pro_tools
 
 
@@ -28,7 +30,8 @@ async def run(live=False, render=False):
             async with ClientSession(read, write) as session:
                 init = await session.initialize()
                 catalog = await session.list_tools()
-                assert len(catalog.tools) == 88 + len(pro_tools()), len(catalog.tools)
+                expected = len(contracts()) + sum(published(t.name, "full") for t in pro_tools())
+                assert len(catalog.tools) == expected, len(catalog.tools)
                 assert init.serverInfo.name == "solidworks-mcp-pro"
                 assert len((await session.list_prompts()).prompts) == 1
                 assert (await session.read_resource("solidworks-pro://guide")).contents

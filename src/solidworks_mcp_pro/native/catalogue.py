@@ -28,13 +28,19 @@ def contracts() -> dict:
     return json.loads(resources.files(__package__).joinpath("contracts.json").read_text(encoding="utf-8"))
 
 
+def _modules() -> dict:
+    from . import assembly, documents, features, geometry, mesh, topology
+
+    return {"documents": documents, "geometry": geometry, "features": features,
+            "assembly": assembly, "topology": topology, "mesh": mesh}
+
+
 def handler(name: str):
     if name not in contracts():
         raise CadError("UNKNOWN_TOOL", f"Unknown native tool {name!r}.")
-    from . import geometry, features, assembly, topology, mesh, documents
-    for group in (documents, geometry, features, assembly, topology, mesh):
-        if name in group.TOOLS:
-            return group.TOOLS[name]
+    for module in _modules().values():
+        if name in module.TOOLS:
+            return module.TOOLS[name]
     raise CadError("ENGINE_CONTRACT_INCOMPLETE", f"Native implementation missing for {name!r}.")
 
 
@@ -65,17 +71,19 @@ def list_tools() -> list[types.Tool]:
 
 def tool_groups() -> dict[str, list[str]]:
     """Native tool names by implementing module, each list sorted."""
-    from . import assembly, documents, features, geometry, mesh, topology
-
     known = contracts()
-    modules = {"documents": documents, "geometry": geometry, "features": features,
-               "assembly": assembly, "topology": topology, "mesh": mesh}
-    return {group: sorted(name for name in module.TOOLS if name in known) for group, module in modules.items()}
+    return {group: sorted(name for name in module.TOOLS if name in known) for group, module in _modules().items()}
 
 
-def validate_coverage():
-    implementations = {name: handler(name) for name in contracts()}
-    if len(implementations) != 88:
-        raise CadError("ENGINE_CONTRACT_INCOMPLETE", "The independent compatibility catalogue must contain 88 implementations.")
-    return implementations
+def validate_coverage() -> dict:
+    """Return every implementation; contracts, handlers and descriptions must name the same tools."""
+    from .descriptions import TOOL_DESCRIPTIONS
 
+    places = {"contracts.json": set(contracts()),
+              "TOOLS": {name for module in _modules().values() for name in module.TOOLS},
+              "TOOL_DESCRIPTIONS": set(TOOL_DESCRIPTIONS)}
+    known = set().union(*places.values())
+    gaps = [f"{place} lacks {', '.join(sorted(known - names))}" for place, names in places.items() if known - names]
+    if gaps:
+        raise CadError("ENGINE_CONTRACT_INCOMPLETE", "The native catalogue is inconsistent: " + "; ".join(gaps) + ".")
+    return {name: handler(name) for name in contracts()}

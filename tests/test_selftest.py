@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from solidworks_mcp_pro import selftest
+from solidworks_mcp_pro.native.catalogue import contracts
 
 
 def _check(report, name):
@@ -35,7 +36,7 @@ def test_catalogue_and_workspace(tmp_path):
     report = selftest.run_selftest(attach=False, workspace=tmp_path)
     catalogue = _check(report, "native_catalogue")
     assert catalogue["ok"] is True
-    assert "88" in catalogue["detail"]
+    assert catalogue["detail"].split()[0] == str(len(contracts()))
     assert _check(report, "workspace_writable")["ok"] is True
     assert sorted(tmp_path.iterdir()) == before
 

@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from solidworks_mcp_pro import connection_doctor as doctor
+from solidworks_mcp_pro.profiles import COMPACT_TOOLS
 
 
 @pytest.fixture
@@ -136,7 +137,7 @@ def test_compact_expectations_track_the_local_declaration():
     # Read the declaration independently so future compact additions need no
     # duplicate hardcoded list in either the doctor or this test.
     import ast
-    tree = ast.parse(Path(doctor.__file__).with_name("fast_tools.py").read_text(encoding="utf-8"))
+    tree = ast.parse(Path(doctor.__file__).with_name("profiles.py").read_text(encoding="utf-8"))
     assignment = next(item for item in tree.body if isinstance(item, ast.Assign)
                       and any(isinstance(target, ast.Name) and target.id == "COMPACT_TOOLS" for target in item.targets))
     expected = ast.literal_eval(assignment.value.args[0])
@@ -270,7 +271,7 @@ def test_cli_is_offline_does_not_import_native_backend_or_execute_client(tmp_pat
 
 
 def test_cli_accepts_observed_catalogue_without_connecting(environment, tmp_path, capsys):
-    compact = sorted(doctor._compact_names())
+    compact = sorted(COMPACT_TOOLS)
     path = tmp_path / "tools.json"
     path.write_text(json.dumps({"published_tools": compact}), encoding="utf-8")
     assert doctor.main(["--source-root", str(environment[0]), "--tool-profile", "compact", "--tool-catalogue", str(path)]) == 0

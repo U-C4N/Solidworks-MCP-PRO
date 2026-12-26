@@ -11,7 +11,7 @@ from solidworks_mcp_pro.native.descriptions import FIELD_DESCRIPTIONS, TOOL_DESC
 
 def test_every_contract_has_exactly_one_tool_description():
     assert set(TOOL_DESCRIPTIONS) == set(contracts())
-    assert len(TOOL_DESCRIPTIONS) == 88
+    assert len(TOOL_DESCRIPTIONS) == len(contracts())
 
 
 @pytest.mark.parametrize("name", sorted(contracts()))
@@ -44,7 +44,7 @@ def test_field_descriptions_are_nonempty_text():
 
 def test_list_tools_applies_tool_and_field_descriptions():
     tools = list_tools()
-    assert len(tools) == 88
+    assert len(tools) == len(contracts())
     for tool in tools:
         assert tool.description == TOOL_DESCRIPTIONS[tool.name]
         for prop, schema in tool.inputSchema.get("properties", {}).items():

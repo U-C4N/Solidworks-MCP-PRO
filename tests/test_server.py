@@ -11,6 +11,8 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 import pytest
 
+from solidworks_mcp_pro.native.catalogue import contracts
+from solidworks_mcp_pro.profiles import published
 from solidworks_mcp_pro.server import ProApplication, pro_tools
 
 
@@ -36,7 +38,7 @@ class FakeBackend:
 
     async def list_tools(self):
         names = ["get_status", "get_mass_properties", "screenshot", "export", "new_part", "extrude", "native_failure", "native_wait"]
-        names += [f"native_tool_{i}" for i in range(80)]
+        names += [f"native_tool_{i}" for i in range(len(contracts()) - len(names))]
         result = []
         for name in names:
             schema = {"type": "object", "properties": {}, "additionalProperties": False}
@@ -99,11 +101,11 @@ async def read_resource(app, uri):
 
 async def test_catalog_capabilities_and_guides(application):
     app, backend = application
-    assert len(app.tools) == 88 + len(pro_tools())
+    assert len(app.tools) == len(contracts()) + sum(published(t.name, "full") for t in pro_tools())
     assert len({tool.name for tool in app.tools}) == len(app.tools)
     result = await app.call("pro_capabilities", {})
     assert result.isError is False
-    assert result.structuredContent["native_tool_count"] == 88
+    assert result.structuredContent["native_tool_count"] == len(contracts())
     assert result.structuredContent["pro_tool_count"] == len(pro_tools())
     assert result.structuredContent["transport"] == "stdio"
     assert not backend.calls

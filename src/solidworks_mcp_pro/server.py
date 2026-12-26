@@ -8,7 +8,6 @@ from collections import OrderedDict
 import hashlib
 from importlib import metadata, resources
 import json
-import math
 from pathlib import Path
 import platform
 import sys
@@ -20,233 +19,36 @@ from mcp.server import Server
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.stdio import stdio_server
 
-from . import __version__
+from . import __version__, tool_registry
 from .backend import NativeBackend
 from .envelope import normalize_failure
+from .native.catalogue import READ_ONLY
 from .operations import OperationRegistry
+from .profiles import PROFILES, published
 from .storage import ArtifactStore, CadLease, default_workspace
-from .visualization import build_viewer, inspect_stl, render_svg
+from .tool_registry import REGISTRY
+from .visualization import build_viewer, render_svg
 from .workflow import WorkflowEngine
 from .validation import augment_schema, normalize_args
-from .fast_tools import ALLOW_EDIT, COMPACT_TOOLS, NEW_WORKFLOWS, VIEW, fast_tools
-from .release_tools import release_tools
+# Importing these modules declares the PRO tools.
+from . import tools_assembly, tools_core, tools_visualize, tools_workflows  # noqa: F401
 
 
-READ_ONLY = {
-    "get_status", "list_documents", "list_dimensions", "read_sketch", "list_features",
-    "list_equations", "get_mass_properties", "get_bounding_box", "list_faces", "list_edges",
-    "list_bodies", "list_components", "get_assembly_bounding_box", "measure_distance",
-    "check_interference", "check_printability", "slice_mesh", "compare_with_mesh",
-}
 # PRO tools that never wait on the execution lock; every other tool (native
 # calls and the remaining PRO tools) fails fast while the STA worker is stalled.
-LOCK_FREE = frozenset({
-    "pro_capabilities", "pro_operations", "pro_operation", "pro_audit_tail", "pro_tool_help",
-    "pro_result", "pro_inspect_stl", "pro_preview_stl", "pro_connection_doctor",
-    # Renders a saved project in its own process, without SOLIDWORKS.
-    "pro_visualize_render_project",
-})
-ERROR_ENVELOPE = ["code", "message", "hint", "retryable", "mutation_started", "field"]
+LOCK_FREE = frozenset(spec.name for spec in REGISTRY.values() if spec.lock_free is True)
 REQUEST_KEY_LIMIT = 4096
 LOCK_SLICE_SECONDS = 1.0
 
 
-def _schema(properties=None, required=()):
-    return {"type": "object", "properties": properties or {}, "required": list(required),
-            "additionalProperties": False}
-
-
-STRING = {"type": "string", "minLength": 1, "maxLength": 4096}
-WAIT = {"type": "number", "minimum": 0, "maximum": 20, "default": 0}
-
-
 def pro_tools() -> list[types.Tool]:
-    definitions = [
-        ("pro_capabilities", "Report exact versions, tools, units and verification limits. No CAD required.", {}, (), True),
-        ("pro_run_plan", "Validate an entire native CAD plan before execution. Dry run defaults true. request_id prevents repeat execution in this process. Partial successes remain on failure; no plan rollback.", {
-            "steps": {"type": "array", "minItems": 1, "maxItems": 32, "items": _schema({"tool": STRING, "arguments": {"type": "object"}}, ("tool", "arguments"))},
-            "request_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
-            "dry_run": {"type": "boolean", "default": True}}, ("steps", "request_id"), False),
-        ("pro_operations", "List running/recent operations without calling COM. Use after timeout or cancellation.", {}, (), True),
-        ("pro_operation", "Poll an operation; use wait_seconds=20 to avoid frequent polling. A client timeout does not cancel CAD/render; do not resubmit.", {"operation_id": STRING, "wait_seconds": WAIT, "result_view": VIEW,
-            "include_images": {"type": "boolean"}}, ("operation_id",), True),
-        ("pro_audit_tail", "Return recent plan audit entries; records omit full CAD arguments.", {"limit": {"type": "integer", "minimum": 1, "maximum": 256, "default": 20}}, (), True),
-        ("pro_inspect_stl", "Inspect local STL bounds/topology/volume. STL has no units: coordinates assumed mm. No SolidWorks required.", {"path": STRING}, ("path",), True),
-        ("pro_preview_stl", "Make an offline orbit/zoom/wireframe HTML viewer or SVG from a local STL. This is a mesh preview, not Visualize photorealistic rendering.", {"path": STRING, "format": {"type": "string", "enum": ["html", "svg"], "default": "html"}, "title": STRING}, ("path",), False),
-        ("pro_preview_model", "Export current CAD model to STL and create a standalone offline 3D viewer.", {"title": STRING}, (), False),
-        ("pro_capture_view", "Capture current CAD model and return actual PNG image content to Codex/Claude.", {"view": {"type": "string", "enum": ["iso", "front", "back", "left", "right", "top", "bottom"], "default": "iso"}}, (), False),
-        ("pro_verify_volume", "Compare measured CAD volume with an independent expected value in mm3.", {"expected_mm3": {"type": "number", "exclusiveMinimum": 0}, "relative_tolerance": {"type": "number", "minimum": 0, "maximum": 0.1, "default": 0.001}}, ("expected_mm3",), True),
-        ("pro_visualize_status", "Detect SOLIDWORKS Visualize add-in API (2025+). Explicit load_if_missing=true loads the registered Visualize add-in for this session, then probes it.", {"load_if_missing": {"type": "boolean", "default": False}}, (), False),
-        ("pro_visualize_render", "Photorealistic render via the official SOLIDWORKS Visualize add-in API. Returns operation_id immediately: poll pro_operation. Uses current scene/materials; requires a licensed installed Visualize add-in. Never repeat a running request_id.", {
-            "request_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
-            "width": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 1280},
-            "height": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 720},
-            "passes": {"type": "integer", "minimum": 1, "maximum": 5000, "default": 250},
-            "denoiser": {"type": "boolean", "default": False},
-            "image_format": {"type": "string", "enum": ["png", "jpeg"], "default": "png"}}, ("request_id",), False),
-        ("pro_visualize_export", "Export current CAD to a native .SVPJ Visualize project. Grouping requires Visualize 2026 API.", {"grouping": {"type": "string", "enum": ["appearance", "part", "none"], "default": "part"}}, (), False),
-        ("pro_visualize_render_project", "Render a native Visualize project through the installed Offline Renderer. Optionally pin its active camera to a reference project and adjust ground shadows/reflections on a new copy. Source projects remain unchanged. Poll pro_operation; do not repeat a running request_id.", {
-            "request_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
-            "project_path": STRING, "reference_project_path": STRING,
-            "camera_position_mm": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}},
-            "camera_target_mm": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}},
-            "vertical_fov_deg": {"type": "number", "minimum": 1, "maximum": 150},
-            "ground_reflections": {"type": "boolean", "default": False},
-            "ground_shadows": {"type": "boolean", "default": True},
-            "width": {"type": "integer", "minimum": 128, "maximum": 4096, "default": 1920},
-            "height": {"type": "integer", "minimum": 128, "maximum": 4096, "default": 1080},
-            "passes": {"type": "integer", "minimum": 1, "maximum": 5000, "default": 32},
-            "denoiser": {"type": "boolean", "default": True}}, ("request_id", "project_path"), False),
-        ("pro_visualize_open_project", "Request opening an existing local .SVPJ project through the native SOLIDWORKS Visualize 2026+ API, without UI automation. Reports API acceptance only; project loading is not independently verified.", {"path": STRING}, ("path",), False),
-        ("pro_visualize_appearances", "Apply installed .p2m appearances to exact named components of the specified saved assembly. Validates every target before mutation; does not save the assembly or change its scene.", {
-            "document_path": STRING,
-            "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT),
-            "assignments": {"type": "array", "minItems": 1, "maxItems": 128,
-                "items": _schema({"component": STRING, "material_path": STRING,
-                    "color_rgb": {"type": "array", "minItems": 3, "maxItems": 3,
-                        "items": {"type": "integer", "minimum": 0, "maximum": 255}}},
-                    ("component", "material_path"))}}, ("document_path", "assignments"), False),
-        ("pro_visualize_scene", "Inspect or configure the exact saved model's native scene/HDRI, environment rotation, floor shadows/reflections and exact named lights. dry_run=true inventories current scene and light names without applying changes. Does not save. Visualize fidelity requires a rendered check.", {
-            "document_path": STRING, "scene_path": STRING, "hdri_path": STRING,
-            "environment_rotation_deg": {"type": "number", "minimum": 0, "maximum": 360},
-            "background_type": {"type": "string", "enum": ["environment", "plain", "gradient"],
-                "description": "Explicit backdrop mode. Overrides the environment default selected by hdri_path."},
-            "background_top_rgb": {"type": "array", "minItems": 3, "maxItems": 3,
-                "items": {"type": "integer", "minimum": 0, "maximum": 255},
-                "description": "RGB for the effective plain or gradient background."},
-            "background_bottom_rgb": {"type": "array", "minItems": 3, "maxItems": 3,
-                "items": {"type": "integer", "minimum": 0, "maximum": 255},
-                "description": "Bottom RGB for the effective gradient background only."},
-            "floor_shadows": {"type": "boolean"}, "floor_reflections": {"type": "boolean"},
-            "disable_light_names": {"type": "array", "minItems": 0, "maxItems": 64,
-                "uniqueItems": True, "items": STRING},
-            "disable_light_ids": {"type": "array", "minItems": 0, "maxItems": 64,
-                "uniqueItems": True, "items": {"type": "integer", "minimum": 0, "maximum": 255},
-                "description": "Exact native IDs from a fresh scene inspection; use instead of names when names are duplicated."},
-            "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT)}, ("document_path",), False),
-        ("pro_visualize_camera", "Inspect or apply the exact saved model's active view orientation, framing and perspective for Visualize. This configures the model view, not a named camera entity or lens. No save. For custom orientation, from_direction points from model toward camera and up_direction is the desired up axis.", {
-            "document_path": STRING,
-            "action": {"type": "string", "enum": ["inspect", "apply"], "default": "inspect"},
-            "view": {"type": "string", "enum": ["current", "front", "back", "left", "right", "top", "bottom", "isometric", "dimetric", "trimetric", "custom"], "default": "isometric"},
-            "from_direction": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
-            "up_direction": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
-            "fit": {"type": "boolean", "default": True},
-            "zoom_factor": {"type": "number", "minimum": 0.25, "maximum": 2, "default": 1},
-            "perspective": {"type": "boolean", "default": False},
-            "object_sizes_away": {"type": "number", "minimum": 1, "maximum": 20, "default": 3,
-                "description": "Perspective distance in object sizes, used only when perspective is true; not millimetres."}}, ("document_path",), False),
-        ("pro_assembly_configurations", "Inspect native assembly and component configurations of the exact saved assembly. No mutations.", {"document_path": STRING}, ("document_path",), True),
-        ("pro_visualize_named_camera", "Inspect, create or update an owned native camera with absolute position/target in millimetres. Can activate, deactivate or delete only owned MCP cameras. Lens fields are readback-only. No save; verify actual Visualize export framing.", {
-            "document_path": STRING,
-            "action": {"type": "string", "enum": ["inspect", "apply", "deactivate", "delete"], "default": "inspect"},
-            "name": {"type": "string", "pattern": "^MCP_[A-Za-z0-9_-]{1,80}$", "default": "MCP_Video"},
-            "position_mm": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}},
-            "target_mm": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}},
-            "roll_deg": {"type": "number", "minimum": -3600, "maximum": 3600, "default": 0},
-            "activate": {"type": "boolean", "default": True}, "allow_edit": dict(ALLOW_EDIT)}, ("document_path",), False),
-        ("pro_sheet_bend", "Create or update an owned geometric sheet-bending configuration in an exact saved part copy. Constant thickness, circular bends and conserved developed length; native solid volume is verified. This is geometric animation, not forming simulation. No save.", {
-            "document_path": STRING,
-            "angle_deg": {"type": "number", "anyOf": [{"const": 0}, {"minimum": 0.01, "maximum": 90}]},
-            "bottom_offset_mm": {"type": "number", "minimum": -1000, "maximum": 1000, "default": 0},
-            "configuration": {"type": "string", "pattern": "^MCP_Bend[A-Za-z0-9_-]{0,80}$", "default": "MCP_Bend"},
-            "feature_name": {"type": "string", "pattern": "^MCP_Bend[A-Za-z0-9_-]{0,80}$", "default": "MCP_BendBody"},
-            "suppress_features": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": True,
-                                  "items": {"type": "string", "minLength": 1, "maxLength": 256}},
-            "length_mm": {"type": "number", "minimum": 0.1, "maximum": 10000, "default": 90},
-            "depth_mm": {"type": "number", "minimum": 0.1, "maximum": 10000, "default": 80},
-            "thickness_mm": {"type": "number", "minimum": 0.01, "maximum": 1000, "default": 1.5},
-            "flat_mm": {"type": "number", "minimum": 0.1, "maximum": 10000, "default": 36},
-            "inner_radius_mm": {"type": "number", "minimum": 0.01, "maximum": 1000, "default": 2},
-            "allow_edit": dict(ALLOW_EDIT)},
-            ("document_path", "angle_deg", "suppress_features"), False),
-        ("pro_assembly_visibility", "Hide or show exact top-level components for staged assembly renders. Native readback and rollback on failure; no rebuild or save. dry_run with [] inventories visibility.", {
-            "document_path": STRING, "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT),
-            "components": {"type": "array", "maxItems": 128, "items": _schema({
-                "component": STRING, "visible": {"type": "boolean"}}, ("component", "visible"))}},
-            ("document_path", "components"), False),
-        ("pro_assembly_configure", "Select an existing native assembly configuration OR exact top-level component configurations. Preflight, native readback and rollback on failure; no save.", {
-            "document_path": STRING, "configuration": STRING, "allow_edit": dict(ALLOW_EDIT),
-            "components": {"type": "array", "minItems": 1, "maxItems": 128,
-                "items": _schema({"component": STRING, "configuration": STRING}, ("component", "configuration"))}}, ("document_path",), False),
-        ("pro_assembly_clone", "Create an isolated native Pack and Go copy with its referenced CAD files in a new absolute directory. Refuses existing destinations. Does not activate the copy.", {
-            "document_path": STRING, "output_directory": STRING,
-            "prefix": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$", "default": "Animation_",
-                "description": "Unique filename prefix; avoid names of documents already open in SOLIDWORKS."}}, ("document_path", "output_directory"), False),
-        ("pro_assembly_pose", "Apply absolute transforms to exact top-level assembly components in a batch. Native readback and rollback on failure; no rebuild or save. Mates can override transforms on a later rebuild. dry_run=true inventories poses.", {
-            "document_path": STRING, "dry_run": {"type": "boolean", "default": False}, "allow_edit": dict(ALLOW_EDIT),
-            "transforms": {"type": "array", "maxItems": 128, "items": _schema({
-                "component": STRING,
-                "position_mm": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}},
-                "rotation_deg": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": -3600, "maximum": 3600}}},
-                ("component", "position_mm", "rotation_deg"))}}, ("document_path", "transforms"), False),
-    ]
-    result = [types.Tool(name=name, description=description, inputSchema=_schema(props, required),
-                       annotations=types.ToolAnnotations(readOnlyHint=read_only,
-                           destructiveHint=name in {"pro_run_plan", "pro_visualize_appearances", "pro_visualize_camera", "pro_visualize_named_camera", "pro_visualize_scene", "pro_assembly_configure", "pro_assembly_pose", "pro_assembly_visibility", "pro_sheet_bend"}, idempotentHint=read_only, openWorldHint=False))
-            for name, description, props, required, read_only in definitions]
-    configuration = next(tool for tool in result if tool.name == "pro_assembly_configure")
-    configuration.inputSchema["oneOf"] = [{"required": ["configuration"]}, {"required": ["components"]}]
-    project = next(tool for tool in result if tool.name == "pro_visualize_render_project")
-    project.inputSchema["dependentRequired"] = {
-        "camera_position_mm": ["camera_target_mm"], "camera_target_mm": ["camera_position_mm"],
-    }
-    project.inputSchema["not"] = {
-        "properties": {"ground_reflections": {"const": True}, "ground_shadows": {"const": False}},
-        "required": ["ground_reflections", "ground_shadows"],
-    }
-    named_camera = next(tool for tool in result if tool.name == "pro_visualize_named_camera")
-    named_camera.inputSchema["allOf"] = [{
-        "if": {"properties": {"action": {"const": "apply"}}, "required": ["action"]},
-        "then": {"required": ["position_mm", "target_mm"]},
-        "else": {"not": {"anyOf": [{"required": ["position_mm"]}, {"required": ["target_mm"]}]},
-                 "properties": {"roll_deg": {"const": 0}, "activate": {"const": True}}},
-    }]
-    visibility = next(tool for tool in result if tool.name == "pro_assembly_visibility")
-    visibility.inputSchema["allOf"] = [{
-        "if": {"properties": {"dry_run": {"const": True}}, "required": ["dry_run"]},
-        "else": {"properties": {"components": {"minItems": 1}}},
-    }]
-    camera = next(tool for tool in result if tool.name == "pro_visualize_camera")
-    camera.inputSchema["allOf"] = [{
-        "if": {"properties": {"view": {"const": "custom"}}, "required": ["view"]},
-        "then": {"required": ["from_direction"]},
-        "else": {"not": {"anyOf": [{"required": ["from_direction"]}, {"required": ["up_direction"]}]}},
-    }]
-    scene = next(tool for tool in result if tool.name == "pro_visualize_scene")
-    scene.inputSchema["not"] = {
-        "properties": {"floor_reflections": {"const": True}, "floor_shadows": {"const": False}},
-        "required": ["floor_reflections", "floor_shadows"],
-    }
-    scene.inputSchema["allOf"] = [
-        {"not": {
-            "properties": {"disable_light_names": {"minItems": 1}, "disable_light_ids": {"minItems": 1}},
-            "required": ["disable_light_names", "disable_light_ids"],
-        }},
-        {"not": {
-            "properties": {"disable_light_ids": {"minItems": 1}},
-            "required": ["scene_path", "disable_light_ids"],
-        }},
-        {"if": {
-            "anyOf": [
-                {"properties": {"background_type": {"const": "environment"}}, "required": ["background_type"]},
-                {"required": ["hdri_path"], "not": {"required": ["background_type"]}},
-            ]},
-         "then": {"not": {"anyOf": [
-             {"required": ["background_top_rgb"]}, {"required": ["background_bottom_rgb"]},
-         ]}}},
-        {"if": {"properties": {"background_type": {"const": "plain"}}, "required": ["background_type"]},
-         "then": {"not": {"required": ["background_bottom_rgb"]}}},
-        {"if": {"required": ["scene_path"], "anyOf": [
-            {"required": ["background_top_rgb"]}, {"required": ["background_bottom_rgb"]},
-        ]}, "then": {"required": ["background_type"]}},
-    ]
-    return result + fast_tools() + release_tools()
+    return tool_registry.tools()
 
 
 class ProApplication:
     def __init__(self, backend, workspace: Path, *, tool_profile: str = "full"):
-        if tool_profile not in {"full", "compact"}:
-            raise ValueError("tool_profile must be full or compact")
+        if tool_profile not in PROFILES:
+            raise ValueError("tool_profile must be " + " or ".join(PROFILES))
         self.tool_profile = tool_profile
         self.backend = backend
         self.store = ArtifactStore(workspace)
@@ -291,8 +93,7 @@ class ProApplication:
         extensions = pro_tools()
         self._native_tool_count, self._pro_tool_count = len(native), len(extensions)
         self.all_tools = {t.name: t for t in native + extensions}
-        self.tools = [t for t in self.all_tools.values()
-                      if self.tool_profile == "full" or t.name in COMPACT_TOOLS]
+        self.tools = [t for t in self.all_tools.values() if published(t.name, self.tool_profile)]
         self.schemas = {name: t.inputSchema for name, t in self.all_tools.items()}
         for name, schema in self.schemas.items():
             # Check the immutable schemas once, then retain validators. The SDK
@@ -429,21 +230,23 @@ class ProApplication:
             arguments = normalize_args(name, arguments)
             self._validators[name].validate(arguments)
             data = normalize_failure(await self._dispatch(name, arguments))
+            spec = REGISTRY.get(name)
+            workflow = spec is not None and spec.workflow
             operation_id = data.get("operation_id")
-            if operation_id and (name in NEW_WORKFLOWS or self.tool_profile == "compact"):
+            if operation_id and (workflow or self.tool_profile == "compact"):
                 self.summary_operations.add(operation_id)
                 retained = {item["operation_id"] for item in self.registry.list_recent()}
                 self.summary_operations.intersection_update(retained)
                 self.detail_artifacts = {key: value for key, value in self.detail_artifacts.items() if key in retained}
                 self.operation_stages = {key: value for key, value in self.operation_stages.items() if key in retained}
-            summary = (self.tool_profile == "compact" or name in NEW_WORKFLOWS
+            summary = (self.tool_profile == "compact" or workflow
                        or (name == "pro_operation" and operation_id in self.summary_operations))
-            if name in {"pro_capabilities", "pro_tool_help", "pro_result", "pro_connection_doctor"}:
+            if spec is not None and spec.raw:
                 summary = False
             if "result_view" in arguments:
                 summary = arguments["result_view"] == "summary"
             include_images = arguments.get("include_images", not summary)
-            if name in NEW_WORKFLOWS or (name == "pro_operation" and operation_id in self.summary_operations):
+            if workflow or (name == "pro_operation" and operation_id in self.summary_operations):
                 include_images = arguments.get("include_images", False)
             if name == "pro_result":
                 include_images = arguments.get("kind", "details") == "image"
@@ -466,8 +269,9 @@ class ProApplication:
         from .results import summarize
         details = None
         identity = data.get("operation_id")
+        workflow = name in REGISTRY and REGISTRY[name].workflow
         # Listings and dry runs leave no evidence file: repeating them is free.
-        if (identity or name in NEW_WORKFLOWS) and "running" not in (data.get("operation_status"), data.get("status")):
+        if (identity or workflow) and "running" not in (data.get("operation_status"), data.get("status")):
             published = self.detail_artifacts.get(identity)
             if published is not None and published[0].rsplit("/", 1)[1] in self.store.items:
                 details = published
@@ -516,250 +320,16 @@ class ProApplication:
                                     isError=data.get("ok") is False or data.get("isError") is True)
 
     async def _dispatch(self, name: str, args: dict) -> dict:
+        spec = REGISTRY.get(name)
         # Fail fast before an operation (and its request key) is recorded, so
         # a retry after the stall clears can reuse the same request_id.
-        if name not in LOCK_FREE and not (name == "pro_run_plan" and args.get("dry_run", True)):
+        if spec is None or not spec.skips_lock(args):
             stalled = self._stalled()
             if stalled is not None:
                 return stalled
-        if not name.startswith("pro_"):
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.call(name, args)))
-        if name == "pro_connection_doctor":
-            from .connection_doctor import build_connection_report, default_client_config_paths
-            return await asyncio.to_thread(build_connection_report,
-                tool_profile=self.tool_profile, published_tools=self.tools,
-                native_tools=[t for t in self.all_tools.values() if not t.name.startswith("pro_")],
-                pro_tools=[t for t in self.all_tools.values() if t.name.startswith("pro_")],
-                compact_tools=COMPACT_TOOLS,
-                client_configs=default_client_config_paths() if args.get("include_client_configs", False) else ())
-        if name == "pro_capabilities":
-            return {"ok": True, "version": __version__, "native_engine": "solidworks-mcp-pro-native",
-                "external_cad_engine_required": False,
-                "native_tool_count": self._native_tool_count, "pro_tool_count": self._pro_tool_count,
-                "tool_profile": self.tool_profile, "published_tool_count": len(self.tools),
-                "units": {"length": "mm", "angle": "degrees", "mass": "kg"}, "transport": "stdio",
-                "workspace": str(self.store.root), "visualize": "Official add-in API, SW2025+; grouping SW2026+",
-                "operations_journal": str(self.registry.journal_path),
-                "worker": self._worker_health() or {"state": "unavailable"},
-                "error_envelope": list(ERROR_ENVELOPE),
-                "limits": ["Replay protection persists across restarts in the workspace journal operations.jsonl",
-                           "Plans are sequential, not atomic",
-                           "PRO lock does not coordinate unrelated MCP servers", "STL units assumed mm"]}
-        if name == "pro_operations":
-            return {"ok": True, "operations": self.registry.list_recent()}
-        if name == "pro_operation":
-            result = await self.registry.poll(args["operation_id"], args.get("wait_seconds", 0))
-            if args["operation_id"] in self.operation_stages and result.get("operation_status") == "running":
-                result["stage"] = self.operation_stages[args["operation_id"]]["value"]
-            return result
-        if name == "pro_tool_help":
-            if "tool" not in args:
-                from .native.catalogue import tool_groups
-                return {"ok": True, "groups": tool_groups(),
-                        "pro_tools": sorted(t for t in self.all_tools if t.startswith("pro_")),
-                        "compact_tools": sorted(COMPACT_TOOLS),
-                        "note": "Call pro_tool_help with tool for its exact schema; native tools run through pro_run_plan."}
-            tool = self.all_tools.get(args["tool"])
-            if tool is None:
-                raise ValueError("Unknown tool: " + args["tool"])
-            return {"ok": True, "tool": tool.model_dump(mode="json", by_alias=True, exclude_none=True),
-                    "native_plan_step": not tool.name.startswith("pro_")}
-        if name == "pro_result":
-            result = await self.registry.poll(args["operation_id"], 0)
-            if result.get("operation_status") == "running" or result.get("ok") is False and "operation_id" not in result:
-                return result
-            if result.get("status") == "expired":
-                return result
-            if args.get("kind", "details") == "image":
-                keys = result.get("image_artifacts", [])
-                wanted = args.get("artifact_id")
-                if wanted is not None and wanted not in keys:
-                    raise ValueError("Image artifact does not belong to this operation")
-                if not keys:
-                    raise ValueError("This operation has no verified image artifacts")
-                key = wanted or keys[-1]
-                if key not in self.store.items:
-                    raise ValueError("This image is no longer indexed; open its local path from kind=details")
-                path, mime = self.store.items[key]
-                return {"ok": True, "operation_id": args["operation_id"], "path": str(path),
-                        "source_operation_ok": result.get("ok"), "operation_status": result.get("operation_status"),
-                        "mime_type": mime, "image_artifacts": [key], "uri": "solidworks-pro://artifact/" + key}
-            return result
-        if name == "pro_diagnose":
-            async def diagnose():
-                result = await self.backend.health("diagnose", document_path=args["document_path"], deep=args.get("deep", False))
-                result["operations"] = self.registry.list_recent()
-                return result
-            return await self.registry.run(name, lambda: self._locked(diagnose))
-        if name == "pro_repair":
-            action = args.get("action", "plan")
-            values = {key: value for key, value in args.items() if key not in {"action", "result_view"}}
-            key = "repair:" + args["plan_id"] if action == "apply" else None
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.health(action, **values)), key=key)
-        if name == "pro_colorize":
-            values = {"document_path": args["document_path"], "assignments": args["assignments"],
-                      "dry_run": args.get("dry_run", False)}
-            # allow_edit=true is part of the request identity; the keyword reaches
-            # the backend only when the client gave it.
-            key = self._key("colorize", args["request_id"],
-                            {**values, "allow_edit": True} if args.get("allow_edit") is True else values)
-            if "allow_edit" in args:
-                values["allow_edit"] = args["allow_edit"]
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.colorize(**values)), key=key)
-        if name == "pro_validate_design":
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.design_validate(
-                document_path=args["document_path"], assertions=args["assertions"])))
-        if name == "pro_variant_study":
-            values = {"document_path": args["document_path"], "parameters": args["parameters"],
-                      "assertions": args.get("assertions"), "dry_run": args.get("dry_run", True)}
-            key = None if values["dry_run"] else self._key("variant_study", args["request_id"], values)
-            async def variants():
-                result = await self.backend.variant_study(
-                    **values, output_directory=str(self.store.allocate("-variants")))
-                return self._report_artifacts(result)
-            return await self.registry.run(name, lambda: self._locked(variants), wait_seconds=0, key=key)
-        if name == "pro_shot_pack":
-            from .shot_pack import run_shot_pack
-            values = {"document_path": args["document_path"], "shots": args["shots"],
-                      "passes": args.get("passes", 100), "denoiser": args.get("denoiser", True),
-                      "render_route": args.get("render_route", "addin")}
-            key = self._key("shot_pack", args["request_id"], values)
-            stage = {"value": "queued"}
-            async def shot_pack():
-                result = await run_shot_pack(self.backend, self.store, **values,
-                                            progress=lambda value: stage.update(value=value))
-                return self._report_artifacts(self._job_artifacts(result))
-            result = await self.registry.run(name, lambda: self._locked(shot_pack), wait_seconds=0, key=key)
-            if result.get("operation_id") and not result.get("replayed"):
-                self.operation_stages[result["operation_id"]] = stage
-            return result
-        if name == "pro_render_job":
-            from .render_job import run_render_job
-            values = {"document_path": args["document_path"], "mode": args.get("mode", "normal"),
-                      "view": args.get("view", "isometric"), "quality": args.get("quality", "standard"),
-                      "denoiser": args.get("denoiser", True)}
-            values.update(width=args.get("width", 3840 if values["quality"] == "4k" else 1920),
-                          height=args.get("height", 2160 if values["quality"] == "4k" else 1080),
-                          passes=args.get("passes", 200))
-            values.update({key: args[key] for key in ("transforms", "assignments", "width", "height", "passes") if key in args})
-            key = self._key("render_job", args["request_id"],
-                            {**values, "allow_edit": True} if args.get("allow_edit") is True else values)
-            if "allow_edit" in args:
-                values["allow_edit"] = args["allow_edit"]
-            stage = {"value": "queued"}
-            async def render_job():
-                def progress(value):
-                    stage["value"] = value
-                result = await run_render_job(self.backend, self.store, **values, progress=progress)
-                if result.get("status") == "needs_repair":
-                    try:
-                        result["repair_plan"] = await self.backend.health("plan", document_path=args["document_path"])
-                    except Exception as exc:
-                        result["repair_plan"] = {"ok": False, "code": getattr(exc, "code", "REPAIR_PLAN_UNAVAILABLE"),
-                                                 "error": str(exc), "mutation_attempted": False}
-                return self._job_artifacts(result)
-            result = await self.registry.run(name, lambda: self._locked(render_job), wait_seconds=0, key=key)
-            if result.get("operation_id") and not result.get("replayed"):
-                self.operation_stages[result["operation_id"]] = stage
-            return result
-        if name == "pro_audit_tail":
-            return {"ok": True, "records": self.engine.recent(args.get("limit", 20))}
-        if name == "pro_run_plan":
-            dry_run = args.get("dry_run", True)
-            if dry_run:
-                return await self.engine.execute(args["steps"], request_id=args["request_id"], dry_run=True)
-            key = self._key("plan", args["request_id"], args)
-            async def plan():
-                # A malformed plan is refused at once instead of queuing for CAD.
-                rejected = self.engine.precheck(args["steps"], request_id=args["request_id"])
-                if rejected is not None:
-                    return rejected
-                return await self._locked(lambda: self.engine.execute(
-                    args["steps"], request_id=args["request_id"], dry_run=False, locked=True))
-            return await self.registry.run(name, plan, key=key)
-        if name == "pro_inspect_stl":
-            return {"ok": True, **await asyncio.to_thread(inspect_stl, Path(args["path"]))}
-        if name == "pro_preview_stl":
-            return await asyncio.to_thread(self._preview, Path(args["path"]), args.get("format", "html"), args.get("title", "SolidWorks MCP PRO"))
-        if name == "pro_preview_model":
-            async def preview():
-                stl = self.store.allocate(".stl")
-                result = await self.backend.call("export", {"path": str(stl), "quality": "fine"})
-                if result.get("ok") is False:
-                    return result
-                return await asyncio.to_thread(self._preview, stl, "html", args.get("title", "SolidWorks MCP PRO"))
-            return await self.registry.run(name, lambda: self._locked(preview))
-        if name == "pro_capture_view":
-            async def capture():
-                path = self.store.allocate(".png")
-                result = await self.backend.call("screenshot", {"path": str(path), "view": args.get("view", "iso")})
-                if result.get("ok") is False:
-                    return result
-                uri = self.store.register(path, "image/png")
-                return {"ok": True, "path": str(path), "uri": uri, "image_artifacts": [uri.rsplit("/", 1)[1]]}
-            return await self.registry.run(name, lambda: self._locked(capture))
-        if name == "pro_verify_volume":
-            async def verify():
-                result = await self.backend.call("get_mass_properties", {})
-                if result.get("ok") is False:
-                    return result
-                actual = float(result["mass_properties"]["volume_mm3"])
-                expected = args["expected_mm3"]
-                if not math.isfinite(actual):
-                    raise ValueError("Measured volume is not finite")
-                relative_error = abs(actual - expected) / expected
-                tolerance = args.get("relative_tolerance", 0.001)
-                return {"ok": relative_error <= tolerance, "passed": relative_error <= tolerance,
-                    "actual_mm3": actual, "expected_mm3": expected, "relative_error": relative_error,
-                    "relative_tolerance": tolerance}
-            return await self.registry.run(name, lambda: self._locked(verify))
-        if name == "pro_visualize_status":
-            action = "enable" if args.get("load_if_missing", False) else "status"
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(action)))
-        if name == "pro_visualize_render":
-            key = self._key("render", args["request_id"], args)
-            async def render():
-                result = await self.backend.visualize("render", output_dir=self.store.allocate("-render"),
-                    width=args.get("width", 1280), height=args.get("height", 720),
-                    passes=args.get("passes", 250), denoiser=args.get("denoiser", False),
-                    image_format=args.get("image_format", "png"), job_name="render")
-                return self._render_artifacts(result)
-            return await self.registry.run(name, lambda: self._locked(render), wait_seconds=0, key=key)
-        if name == "pro_visualize_export":
-            path = self.store.allocate(".svpj")
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
-                "export_project", path=path, grouping=args.get("grouping", "part"))))
-        if name == "pro_visualize_render_project":
-            key = self._key("render_project", args["request_id"], args)
-            async def render_project():
-                values = {k: v for k, v in args.items() if k != "request_id"}
-                values["output_directory"] = str(self.store.allocate("-project-render"))
-                return self._render_artifacts(await self.backend.visualize("render_project", **values))
-            return await self.registry.run(name, render_project, wait_seconds=0, key=key)
-        if name == "pro_visualize_open_project":
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
-                "open_project", path=args["path"])))
-        if name == "pro_visualize_appearances":
-            edit = {"allow_edit": args["allow_edit"]} if "allow_edit" in args else {}
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
-                "apply_appearances", document_path=args["document_path"], assignments=args["assignments"],
-                dry_run=args.get("dry_run", False), **edit)))
-        if name == "pro_visualize_camera":
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
-                "configure_camera", **args)))
-        if name == "pro_visualize_named_camera":
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
-                "named_camera", **args)))
-        if name == "pro_visualize_scene":
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
-                "apply_scene", **args)))
-        animation_actions = {"pro_assembly_configurations": "inspect", "pro_assembly_configure": "configure",
-                             "pro_assembly_clone": "clone", "pro_assembly_pose": "pose", "pro_assembly_visibility": "visibility",
-                             "pro_sheet_bend": "bend"}
-        if name in animation_actions:
-            return await self.registry.run(name, lambda: self._locked(lambda: self.backend.animation(
-                animation_actions[name], **args)))
-        raise ValueError("Unimplemented tool: " + name)
+        if spec is not None:
+            return await spec.handler(self, args)
+        return await self.registry.run(name, lambda: self._locked(lambda: self.backend.call(name, args)))
 
     def _render_artifacts(self, result):
         # Bridge reports only verified images. Normalize after its file validation.
@@ -859,7 +429,7 @@ def main(argv: list[str] | None = None):
                         help="with --selftest: do not attach to a running SOLIDWORKS")
     parser.add_argument("--connection-doctor", action="store_true", help="print local identity/profile report without CAD; use pro_connection_doctor for the live catalogue")
     parser.add_argument("--workspace", type=Path, default=default_workspace())
-    parser.add_argument("--tool-profile", choices=("compact", "full"), default="full",
+    parser.add_argument("--tool-profile", choices=PROFILES, default="full",
                         help="compact exposes workflows and on-demand tool help; full preserves all tools")
     args = parser.parse_args(argv)
     if args.offline and not args.selftest:
