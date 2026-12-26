@@ -253,8 +253,8 @@ async def test_a_call_that_outlives_its_budget_returns_its_own_outcome(filter_ca
     worker = StaWorker(OwnedSession, stall_seconds=0.05, dialog_probe=lambda: [])
 
     def invoke(name, arguments):
-        time.sleep(0.12)
-        assert worker.health()["state"] == "stalled"
+        # Wait for the watchdog itself: a fixed sleep loses the race on a busy computer.
+        assert wait_for(lambda: worker.health()["state"] == "stalled")
         if fails:
             raise ValueError("own failure")
         return {"ok": True, "made": name}
