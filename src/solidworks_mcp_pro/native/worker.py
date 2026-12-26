@@ -22,6 +22,7 @@ DEFAULT_STALL_SECONDS = 300.0
 _STALL_ENV = "SOLIDWORKS_MCP_PRO_STALL_SECONDS"
 _WATCHDOG_INTERVAL_S = 0.05
 _DIALOG_PROBE_INTERVAL_S = 1.0
+_STALLED_JOIN_S = 2.0
 
 _local = threading.local()
 
@@ -151,15 +152,22 @@ class StaWorker:
                     if future.set_running_or_notify_cancel():
                         with self._state_lock:
                             self._current = _Running(self._budget)
+                        value = error = None
                         try:
-                            future.set_result(function())
+                            value = function()
                         except BaseException as exc:
-                            future.set_exception(exc)
-                        finally:
-                            with self._state_lock:
-                                self._current = None
-                                self._stalled = False
-                                self._dialogs = []
+                            error = exc
+                        # A caller that wakes up on this future may submit at
+                        # once; it must not still find its own call stalled.
+                        with self._state_lock:
+                            self._current = None
+                            self._stalled = False
+                            self._dialogs = []
+                        if error is not None:
+                            future.set_exception(error)
+                        else:
+                            future.set_result(value)
+                        value = error = None
                 finally:
                     self._queue.task_done()
                 if pythoncom is not None:
@@ -283,7 +291,8 @@ class StaWorker:
         future = Future()
         with self._state_lock:
             if self._closing:
-                future.set_exception(CadError("WORKER_CLOSED", "The native worker is shutting down."))
+                future.set_exception(CadError("WORKER_CLOSED", "The native worker is shutting down.",
+                                              mutation_started=False))
                 return future
             if self._stalled:
                 future.set_exception(self._stall_error(self._current))
@@ -291,10 +300,15 @@ class StaWorker:
             try:
                 self._queue.put_nowait((future, function))
             except Full:
-                future.set_exception(CadError("NATIVE_QUEUE_FULL", "Native work queue is full; inspect running operations."))
+                future.set_exception(CadError("NATIVE_QUEUE_FULL", "Native work queue is full; inspect running operations.",
+                                              mutation_started=False))
         return future
 
     def shutdown(self):
+        """Drain and join the worker; a stalled one is abandoned after a short wait.
+
+        Its thread is a daemon and still disposes the session once its call returns.
+        """
         if threading.get_ident() == self._thread.ident:
             raise CadError("WORKER_SHUTDOWN_CONTEXT", "Drain and close the native worker from its owning application thread.")
         with self._state_lock:
@@ -303,6 +317,15 @@ class StaWorker:
             self._closing = True
         # Shutdown is called only after the application has drained its jobs.
         self._queue.put(None)
-        if threading.get_ident() != self._thread.ident:
-            self._thread.join()
+        give_up_at = None
+        while self._thread.is_alive():
+            self._thread.join(_WATCHDOG_INTERVAL_S)
+            with self._state_lock:
+                stalled = self._stalled
+            if not stalled:
+                give_up_at = None
+            elif give_up_at is None:
+                give_up_at = time.monotonic() + _STALLED_JOIN_S
+            elif time.monotonic() >= give_up_at:
+                break
         self._watchdog_stop.set()

@@ -9,6 +9,7 @@ from typing import Any
 from mcp import types
 
 from .native.errors import CadError
+from .native.session import disconnected
 from .native.worker import annotate_current
 from .validation import guard_native_write, normalize_args, validate_result
 
@@ -59,6 +60,19 @@ def _authorize(session, app, document_path, allow_edit) -> dict | None:
                     "or open it with allow_edit=true.", mutation_started=False).result()
 
 
+def _connected(session, function):
+    """Run function on the live SOLIDWORKS; a connection lost on the way gets its own code."""
+    # A session stand-in with a fixed application has nothing to attach again.
+    getattr(session, "_reattach_if_gone", lambda: None)()
+    try:
+        return function()
+    except Exception as exc:
+        lost = disconnected(exc)
+        if lost is None:
+            raise
+        raise lost from exc
+
+
 class NativeBackend:
     def __init__(self) -> None:
         from .native.runtime import IndependentRuntime
@@ -107,7 +121,12 @@ class NativeBackend:
             # releasing the outer operation lease.
             worker = getattr(self.runtime, "_worker", None)
             if worker is not None:
-                await asyncio.shield(asyncio.wrap_future(worker.submit(lambda: None)))
+                try:
+                    await asyncio.shield(asyncio.wrap_future(worker.submit(lambda: None)))
+                except CadError:
+                    # The worker refused the empty drain job (stalled, closing or
+                    # full). That says nothing about the call that already ran.
+                    pass
         if isinstance(result, dict):
             return validate_result(result)
         if isinstance(result, tuple) and len(result) == 2:
@@ -140,6 +159,9 @@ class NativeBackend:
                 # A saved .svpj renders offline; it needs no SOLIDWORKS connection.
                 from . import project_render_bridge
                 return project_render_bridge.render(**values)
+            return _connected(session, lambda: attached(session, values, exact_active))
+
+        def attached(session, values, exact_active):
             app = session._ensure()
             exact_bridge = exact_active and operation in {"apply_appearances", "apply_scene", "configure_camera", "named_camera"}
             exact_document = operation in {"render", "export_project"} and "document_path" in values
@@ -182,7 +204,7 @@ class NativeBackend:
         worker = getattr(self.runtime, "_worker", None)
         if worker is None:
             return {"ok": False, "code": "NATIVE_UNAVAILABLE", "error": "Windows and SOLIDWORKS required"}
-        future = asyncio.wrap_future(worker.submit(function))
+        future = asyncio.wrap_future(worker.submit(lambda: _connected(self.runtime._session, function)))
         cancelled = False
         while True:
             try:
@@ -305,9 +327,12 @@ class NativeBackend:
             return {"ok": False, "error": "Assembly animation requires Windows and SOLIDWORKS"}
 
         def run():
-            from . import animation_bridge
             session = self.runtime._session
             annotate_current(label=f"animation.{operation}")
+            return _connected(session, lambda: attached(session))
+
+        def attached(session):
+            from . import animation_bridge
             app = session._ensure()
             values = dict(kwargs)
             exact_active = values.pop("_exact_active", False)

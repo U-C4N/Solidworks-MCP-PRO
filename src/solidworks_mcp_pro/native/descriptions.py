@@ -42,22 +42,23 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on close need allow_edit=true. Fails with FILE_NOT_FOUND, LARGE_FILE_OPT_IN_REQUIRED (over 30 MiB without "
         "allow_large), DOCUMENT_TYPE_MISMATCH or DOCUMENT_OPEN_FAILED."),
     "save_part": (
-        "Saves the active part to an absolute .sldprt path and verifies the file's size and SHA-256; the document "
-        "then refers to that file. Overwriting the part's own file needs edit rights (DOCUMENT_NOT_AUTHORIZED); a "
-        "copy to a new path does not. Also fails with PART_REQUIRED, DOCUMENT_TYPE_MISMATCH or NATIVE_SAVE_FAILED."),
+        "Saves the active part to an absolute .sldprt path and verifies the file's size and SHA-256. With edit "
+        "rights the document then refers to that file; without them a new path gets a copy (saved_as_copy true) and "
+        "the open document keeps its own file, which it may not overwrite (DOCUMENT_NOT_AUTHORIZED). Also fails with PART_REQUIRED, DOCUMENT_TYPE_MISMATCH or NATIVE_SAVE_FAILED."),
     "save_assembly": (
-        "Saves the active assembly to an absolute .sldasm path and verifies the file's size and SHA-256; the "
-        "document then refers to that file. Overwriting its own file needs edit rights (DOCUMENT_NOT_AUTHORIZED); a "
-        "copy to a new path does not. Also fails with ASSEMBLY_REQUIRED or NATIVE_SAVE_FAILED."),
+        "Saves the active assembly to an absolute .sldasm path and verifies the file's size and SHA-256. With edit "
+        "rights the document then refers to that file; without them a new path gets a copy (saved_as_copy true) and "
+        "the open document keeps its own file, which it may not overwrite (DOCUMENT_NOT_AUTHORIZED). Also fails with ASSEMBLY_REQUIRED or NATIVE_SAVE_FAILED."),
     "close_part": (
         "Closes the active part or assembly if this session opened it or holds edit rights (DOCUMENT_NOT_AUTHORIZED "
-        "otherwise); unsaved changes are discarded. save=true first re-saves it to its existing file, which needs "
+        "otherwise). Unsaved changes in a document this server did not create fail with "
+        "UNSAVED_CHANGES_PRESENT unless save=true or discard_changes=true. save=true first re-saves it to its existing file, which needs "
         "allow_edit=true rights and fails with DOCUMENT_READ_ONLY or SAVE_PATH_REQUIRED for a read-only or "
         "never-saved document."),
     "rebuild": (
         "Forces a rebuild of the active document (top_only=true rebuilds only the top level) and lists features "
-        "that report rebuild errors with their native codes; ok is false if any feature is broken. Needs edit "
-        "rights (DOCUMENT_NOT_AUTHORIZED)."),
+        "that report rebuild errors with their native codes; ok is false if any feature is broken, and the "
+        "rebuild is not undone. Needs edit rights (DOCUMENT_NOT_AUTHORIZED)."),
     "export": (
         "Writes the active part or assembly to STEP, STL, IGES, Parasolid or 3MF at an absolute path, chosen by "
         "file_format or the extension; the source document is not saved or renamed. STL and 3MF are in mm with "
@@ -452,12 +453,16 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
 
     # documents.py
     "activate_document.title": "Exact title of an open document, as list_documents shows it.",
+    "activate_document.allow_edit": ("true authorizes modeling, saving over this document's own file and saving on "
+                                     "close; false does not take back rights given earlier in this session."),
     "open_part.path": ("Absolute path of an existing .sldprt, or of a STEP, IGES, Parasolid, SAT or 3MF file to "
                        "import; ~ and %VAR% are expanded."),
     "open_assembly.path": "Absolute path of an existing .sldasm file; ~ and %VAR% are expanded.",
     "save_part.path": "Absolute .sldprt path to write; .sldprt is added when missing; ~ and %VAR% are expanded.",
     "save_assembly.path": "Absolute .sldasm path to write; .sldasm is added when missing; ~ and %VAR% are expanded.",
     "close_part.save": "true re-saves the document to its existing file before closing; this needs edit rights.",
+    "close_part.discard_changes": ("true closes without saving and drops unsaved changes, which may be the user's; "
+                                   "not together with save."),
     "rebuild.top_only": "true rebuilds only the top-level document, not referenced subassemblies and parts.",
     "export.path": ("Absolute output path; .step/.stp, .stl, .igs/.iges, .x_t/.x_b or .3mf chooses the format when "
                     "file_format is null; ~ and %VAR% are expanded."),

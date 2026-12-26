@@ -7,9 +7,11 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from . import binding, ENGINE_ID
+from . import binding, message_filter, ENGINE_ID
 from .errors import CadError
-from .session import same_object, feature_walk
+from .session import DISCONNECT_CODES, UNMEASURABLE_CODES, same_object, feature_walk
+
+_SAVE_AS_SILENT, _SAVE_AS_COPY = 1, 2  # swSaveAsOptions_Silent, swSaveAsOptions_Copy
 
 
 def _file(path, suffix=None, *, exists=False):
@@ -55,17 +57,61 @@ def _identity_evidence(model):
     return evidence
 
 
+def _target_title(session):
+    """(title, lost) of the session target; lost means its native document is gone."""
+    model = session._model
+    if model is None:
+        return None, False
+    title, error = None, None
+    try:
+        title = str(model.GetTitle())
+    except Exception as exc:
+        if getattr(exc, "hresult", None) in DISCONNECT_CODES:
+            return None, True
+        error = exc
+    try:
+        documents = session._open_documents()
+    except Exception:
+        # A busy application says nothing about the document.
+        if error is not None:
+            raise error from None
+        return title, False
+    try:
+        present = any(same_object(document, model) for document in documents)
+    except Exception:
+        present = error is None
+    if present and error is not None:
+        raise error
+    return (title, False) if present else (None, True)
+
+
+def _process_id(app):
+    try:
+        return int(app.GetProcessID())
+    except Exception:
+        return None
+
+
 def get_status(session):
     session._reattach_if_gone()
+    warnings = [f"{label}: {text}" for label, text in (
+        ("A preference changed by an earlier session was not restored", session.preference_restore_error),
+        ("The COM message filter was not installed", message_filter.last_install_error)) if text]
+    notices = {"warnings": warnings} if warnings else {}
     if session._sw is None:
         return {"ok": True, "connected": False, "native_engine": ENGINE_ID, "active_document": None,
-                "current_part": None, "note": "No running SOLIDWORKS connection; CAD is never launched by a status query."}
+                "current_part": None, "process_id": None,
+                "note": "No running SOLIDWORKS connection; CAD is never launched by a status query.", **notices}
+    current, lost = _target_title(session)
+    if lost:
+        session.drop_target()
+        notices["target_lost"] = True
     active = binding.wrap(session._sw.ActiveDoc, "IModelDoc2")
     return {"ok": True, "connected": True, "native_engine": ENGINE_ID,
             "revision": str(session._sw.RevisionNumber()),
             "active_document": _row(session, active) if active is not None else None,
-            "current_part": str(session._model.GetTitle()) if session._model is not None else None,
-            "thread_id": session._owner}
+            "current_part": current, "process_id": _process_id(session._sw),
+            "thread_id": session._owner, **notices}
 
 
 def list_documents(session):
@@ -91,7 +137,7 @@ def _new(session, kind):
         if not same_object(binding.wrap(app.ActiveDoc, "IModelDoc2"), model):
             raise CadError("DOCUMENT_CREATE_UNVERIFIED", "The newly created document is not active.", outcome_may_be_indeterminate=True)
         session._model = model
-        session.remember(model, editable=True, opened=True)
+        session.remember(model, editable=True, opened=True, created=True)
         session._topology_cache = {}
         return {"ok": True, "title": str(model.GetTitle()), "type": kind, "created": True, "saved": False,
                 "template": template, "units": {"length": "mm", "angle": "degrees", "mass": "kg"}}
@@ -155,12 +201,18 @@ def _open(session, path, kind, allow_large, allow_edit):
     if native and Path(model.GetPathName()).resolve() != target:
         raise CadError("DOCUMENT_PATH_MISMATCH", "Native open returned a different document.")
     session._model = model
-    session.remember(model, editable=allow_edit or not native, opened=newly_opened)
+    session.remember(model, editable=allow_edit or not native, opened=newly_opened,
+                     created=newly_opened and not native)
     session._topology_cache = {}
     result = {"ok": True, "title": str(model.GetTitle()), "document": _row(session, model),
               "imported": not native, "source_path": str(target)}
     if not native:
-        result.update(session.get_mass_properties())
+        try:
+            result.update(session.get_mass_properties())
+        except Exception as exc:
+            if getattr(exc, "code", None) not in UNMEASURABLE_CODES:
+                raise
+            result["measurement_warning"] = str(exc)
     return result
 
 
@@ -172,22 +224,22 @@ def open_assembly(session, path, allow_large=False, allow_edit=False):
     return _open(session, path, 2, allow_large, allow_edit)
 
 
-def _save_native(model, target, *, require_identity=True):
-    returned = model.SaveAs3(str(target), 0, 1)
+def _save_native(model, target, *, require_identity=True, options=_SAVE_AS_SILENT, evidence=True):
+    returned = model.SaveAs3(str(target), 0, options)
     if type(returned) not in (int, bool):
         raise CadError("NATIVE_SAVE_RESULT_INVALID", "The native save API did not return its required error code.")
     if isinstance(returned, bool) and not returned:
         raise CadError("NATIVE_SAVE_FAILED", "The native save API returned false.")
     if type(returned) is int and returned != 0:
         raise CadError("NATIVE_SAVE_FAILED", "The native save API reported an error.", native_code=returned)
-    evidence = _evidence(target)
+    written = _evidence(target) if evidence else {}
     if require_identity and (Path(model.GetPathName()).resolve() != target or bool(model.GetSaveFlag())):
         raise CadError("NATIVE_SAVE_UNVERIFIED", "Saved document identity or clean-state readback did not match.")
-    return {"ok": True, "saved": True, **evidence}
+    return {"ok": True, "saved": True, **written}
 
 
 def _require_rights_to_overwrite_own_file(session, model, target):
-    """Re-saving a document over its own file needs edit rights; a save-as copy does not."""
+    """Re-saving a document over its own file needs edit rights; a copy elsewhere does not."""
     existing = str(model.GetPathName())
     if not existing:
         return
@@ -197,13 +249,24 @@ def _require_rights_to_overwrite_own_file(session, model, target):
                            "Overwriting this document's own file requires allow_edit=true when it is opened or activated.")
 
 
+def _save_as(session, model, target):
+    """Save to target; without edit rights only as a copy that leaves the open document alone."""
+    _require_rights_to_overwrite_own_file(session, model, target)
+    if session.rights(model)["editable"]:
+        return {**_save_native(model, target), "saved_as_copy": False, "document_path": str(model.GetPathName())}
+    before = str(model.GetPathName())
+    result = _save_native(model, target, require_identity=False, options=_SAVE_AS_SILENT | _SAVE_AS_COPY)
+    if str(model.GetPathName()) != before:
+        raise CadError("NATIVE_SAVE_UNVERIFIED", "Saving a copy unexpectedly moved the open document to the new file.",
+                       original_path=before, current_path=str(model.GetPathName()), outcome_may_be_indeterminate=True)
+    return {**result, "saved_as_copy": True, "document_path": before}
+
+
 def save_part(session, path):
     target = _file(path, ".sldprt")
     if target.suffix.lower() != ".sldprt":
         raise CadError("DOCUMENT_TYPE_MISMATCH", "Save a native part with the .sldprt extension.")
-    model = session._require_part()
-    _require_rights_to_overwrite_own_file(session, model, target)
-    return _save_native(model, target)
+    return _save_as(session, session._require_part(), target)
 
 
 def save_assembly(session, path):
@@ -213,13 +276,14 @@ def save_assembly(session, path):
     target = _file(path, ".sldasm")
     if target.suffix.lower() != ".sldasm":
         raise CadError("DOCUMENT_TYPE_MISMATCH", "Save a native assembly with the .sldasm extension.")
-    _require_rights_to_overwrite_own_file(session, model, target)
-    return _save_native(model, target)
+    return _save_as(session, model, target)
 
 
-def close_part(session, save=False):
-    if type(save) is not bool:
-        raise CadError("INVALID_ARGUMENT", "save must be boolean.")
+def close_part(session, save=False, discard_changes=False):
+    if type(save) is not bool or type(discard_changes) is not bool:
+        raise CadError("INVALID_ARGUMENT", "save and discard_changes must be boolean.")
+    if save and discard_changes:
+        raise CadError("INVALID_ARGUMENT", "Pass save=true or discard_changes=true, not both.")
     model = session._require_model()
     rights = session.rights(model)
     if not rights["opened"] and not rights["editable"]:
@@ -234,23 +298,38 @@ def close_part(session, save=False):
         if not existing:
             raise CadError("SAVE_PATH_REQUIRED", "Use save_part/save_assembly with an explicit new path first.")
         _save_native(model, Path(existing).resolve())
-    closed = session.close_document(model)
+    dirty = not save and bool(model.GetSaveFlag())
+    if dirty and not discard_changes and not rights["created"]:
+        raise CadError("UNSAVED_CHANGES_PRESENT",
+                       f"{str(model.GetTitle())!r} has unsaved changes that may be the user's; "
+                       "close it with save=true or discard_changes=true.", mutation_started=False)
+    closed = session.close_document(model, allow_referenced_hidden=True)
     session._model = None
     session._topology_cache = {}
-    return {"ok": True, **closed, "saved": save}
+    # An assembly that still uses the document keeps its data, unsaved changes included.
+    retained = closed["model_data_retained"]
+    return {"ok": True, **closed, "saved": save, "still_referenced": retained,
+            "discarded_unsaved_changes": dirty and not retained}
 
 
 def rebuild(session, top_only=False):
     if type(top_only) is not bool:
         raise CadError("INVALID_ARGUMENT", "top_only must be boolean.")
-    model = session._require_model()
+    model = session._require_editable()
+    session._topology_cache = {}
     result = bool(model.ForceRebuild3(top_only))
     broken = []
     for feature in feature_walk(model):
         code, warning = feature.GetErrorCode2()
         if code and not warning:
             broken.append({"name": str(feature.Name), "native_code": int(code)})
-    return {"ok": result and not broken, "rebuild_ok": result, "broken_features": broken}
+    # Reported, never undone: the server turns a broken model into CAD_POSTCONDITION_FAILED.
+    return {"ok": True, "rebuild_ok": result, "broken_features": broken}
+
+
+def _stl_files(folder):
+    """State of every STL file in folder, to tell rewritten files from untouched ones."""
+    return {path: (path.stat().st_mtime_ns, path.stat().st_size) for path in folder.glob("*.stl")}
 
 
 def export(session, path, file_format=None, quality="fine", deviation_mm=None, angle_deg=None, per_component=False):
@@ -277,7 +356,7 @@ def export(session, path, file_format=None, quality="fine", deviation_mm=None, a
         raise CadError("INVALID_ARGUMENT", "Custom tessellation angle must be between 0 and 180 degrees.")
     app, saved = session._ensure(), []
     preferences_started = False
-    previous_files = set(target.parent.glob("*.stl")) if per_component else set()
+    previous_files = _stl_files(target.parent) if per_component else {}
     original_path = str(model.GetPathName())
     def preference(kind, name, value):
         getter, setter, key, _, _ = next(record for record in saved if record[4] == name)
@@ -318,10 +397,12 @@ def export(session, path, file_format=None, quality="fine", deviation_mm=None, a
                 preference("DoubleValue", "swSTLAngleTolerance", math.radians(angle_deg) if angle_deg is not None
                            else previous["swSTLAngleTolerance"])
                 preference("IntegerValue", "swSTLQuality", binding.constant("swSTLQuality_Custom"))
-        result = _save_native(model, target, require_identity=False)
-        files = sorted(set(target.parent.glob("*.stl")) - previous_files) if per_component else [target]
+        # SOLIDWORKS names the component files itself and may write none at target.
+        result = _save_native(model, target, require_identity=False, evidence=not per_component)
+        files = [target] if not per_component else sorted(
+            file for file, state in _stl_files(target.parent).items() if previous_files.get(file) != state)
         if not files:
-            raise CadError("NATIVE_FILE_OUTPUT_MISSING", "Component export produced no new STL files.")
+            raise CadError("NATIVE_FILE_OUTPUT_MISSING", "Component export wrote no STL file.")
         if str(model.GetPathName()) != original_path:
             raise CadError("EXPORT_SOURCE_IDENTITY_CHANGED", "Native export unexpectedly changed the source document path.",
                            original_path=original_path, current_path=str(model.GetPathName()),

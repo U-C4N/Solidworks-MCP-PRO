@@ -6,7 +6,7 @@ from importlib import resources
 
 from .catalogue import list_tools, validate_coverage
 from .errors import CadError
-from .session import NativeSession
+from .session import NativeSession, disconnected
 from .worker import StaWorker, annotate_current
 
 
@@ -23,10 +23,12 @@ INSTRUCTIONS = (
 
 # Announced stall budgets (seconds) for native tools that legitimately run long.
 CALL_BUDGETS = {name: 1800.0 for name in (
-    "export", "make_drawing", "open_part", "open_assembly", "save_part", "save_assembly")}
+    "export", "make_drawing", "open_part", "open_assembly", "save_part", "save_assembly",
+    "check_interference", "check_motion", "swept_region", "insert_component", "replace_component")}
 
 
 def failure(exc):
+    exc = disconnected(exc) or exc
     if isinstance(exc, CadError):
         return exc.result()
     return {"ok": False, "code": "NATIVE_API_ERROR", "error": f"{type(exc).__name__}: {str(exc)[:1000]}"}

@@ -262,7 +262,8 @@ async def test_native_routes_stay_inside_existing_worker(monkeypatch, kind, oper
 
     monkeypatch.setattr(module, method, target)
     backend = NativeBackend.__new__(NativeBackend)
-    backend.upstream = SimpleNamespace(_worker=worker, _session=SimpleNamespace(_ensure=ensure, _require_model=require_model,
+    backend.upstream = SimpleNamespace(_worker=worker, _session=SimpleNamespace(_reattach_if_gone=lambda: None,
+                                                                               _ensure=ensure, _require_model=require_model,
                                                                                _command_in_progress=busy,
                                                                                rights=authorized))
     assert (await getattr(backend, kind)(operation, **arguments))["ok"]
@@ -306,7 +307,7 @@ async def test_animation_restores_exact_prior_busy_mode(monkeypatch, operation, 
     monkeypatch.setattr(module, method, native)
     backend = NativeBackend.__new__(NativeBackend)
     backend.upstream = SimpleNamespace(_worker=worker, _session=SimpleNamespace(
-        _ensure=authorized_app, _require_model=lambda: None,
+        _reattach_if_gone=lambda: None, _ensure=authorized_app, _require_model=lambda: None,
         _command_in_progress=busy, rights=authorized))
     if outcome == "exception":
         with pytest.raises(RuntimeError, match="Native animation failure"):

@@ -48,6 +48,9 @@ class Session:
         self.records = []
         self.flags = []
 
+    def _reattach_if_gone(self):
+        pass
+
     def _ensure(self):
         return self.app
 
@@ -381,7 +384,10 @@ async def test_repair_apply_refuses_a_path_other_than_the_plans(monkeypatch, doc
 
 
 @pytest.mark.parametrize("name,budget", [("export", 1800), ("open_part", 1800), ("save_assembly", 1800),
-                                         ("make_drawing", 1800), ("get_status", None)])
+                                         ("make_drawing", 1800), ("get_status", None),
+                                         ("check_interference", 1800), ("check_motion", 1800),
+                                         ("swept_region", 1800), ("insert_component", 1800),
+                                         ("replace_component", 1800)])
 async def test_native_dispatch_labels_calls_with_tool_name(monkeypatch, name, budget):
     from solidworks_mcp_pro.native import runtime
     seen = []
@@ -396,6 +402,51 @@ async def test_variant_study_announces_two_hour_budget(monkeypatch, annotations)
     from solidworks_mcp_pro import variant_study
     monkeypatch.setattr(variant_study, "run_variant_study", lambda app, **kwargs: {"ok": True})
     backend = NativeBackend.__new__(NativeBackend)
-    backend.upstream = SimpleNamespace(_worker=Worker(), _session=SimpleNamespace(_sw=object()))
+    backend.upstream = SimpleNamespace(_worker=Worker(), _session=SimpleNamespace(
+        _sw=object(), _reattach_if_gone=lambda: None))
     assert (await backend.variant_study())["ok"]
     assert any(item.get("budget_s") == 7200 for item in annotations)
+
+
+class ComFailure(RuntimeError):
+    hresult = -2147023174
+
+
+ROUTES = [
+    (color_bridge, "colorize", lambda backend, path: backend.colorize(document_path=path, assignments=ASSIGNMENTS,
+                                                                      dry_run=True)),
+    (visualize_bridge, "status", lambda backend, path: backend.visualize("status")),
+    (animation_bridge, "inspect", lambda backend, path: backend.animation("inspect", document_path=path)),
+]
+
+
+@pytest.mark.parametrize("module,name,call", ROUTES)
+async def test_bridge_calls_attach_again_first_and_once(monkeypatch, document, module, name, call):
+    backend, session = make_backend(Doc(document))
+    order = []
+    monkeypatch.setattr(session, "_reattach_if_gone", lambda: order.append("reattach"))
+    monkeypatch.setattr(module, name, lambda *args, **kwargs: order.append("bridge") or {"ok": True})
+    assert (await call(backend, document))["ok"]
+    assert order == ["reattach", "bridge"]
+
+
+@pytest.mark.parametrize("module,name,call", ROUTES)
+async def test_a_bridge_call_that_loses_solidworks_says_so(monkeypatch, document, module, name, call):
+    backend, _ = make_backend(Doc(document))
+
+    def lost(*args, **kwargs):
+        raise ComFailure("RPC server is unavailable")
+
+    monkeypatch.setattr(module, name, lost)
+    with pytest.raises(CadError) as caught:
+        await call(backend, document)
+    assert caught.value.code == "CAD_DISCONNECTED"
+    assert caught.value.details["outcome_may_be_indeterminate"] is True
+    assert "get_status" in caught.value.details["hint"]
+
+
+async def test_render_project_never_looks_for_solidworks(monkeypatch, document):
+    backend, session = make_backend(Doc(document))
+    monkeypatch.setattr(session, "_reattach_if_gone", lambda: pytest.fail("offline render touched CAD"))
+    monkeypatch.setattr(project_render_bridge, "render", lambda **kwargs: {"ok": True})
+    assert (await backend.visualize("render_project", project_path="p.svpj", output_directory="out"))["ok"]

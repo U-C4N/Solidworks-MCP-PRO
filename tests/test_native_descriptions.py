@@ -84,3 +84,20 @@ def test_tool_groups_partition_the_catalogue():
         seen |= set(values)
     assert seen == set(contracts())
     assert "open_part" in groups["documents"]
+
+
+def test_allow_edit_text_does_not_promise_to_take_rights_back():
+    field = {tool.name: tool for tool in list_tools()}["activate_document"].inputSchema["properties"]["allow_edit"]
+    assert "does not take back" in field["description"]
+
+
+def test_close_part_offers_an_explicit_discard():
+    field = {tool.name: tool for tool in list_tools()}["close_part"].inputSchema["properties"]["discard_changes"]
+    assert field["default"] is False and field["type"] == "boolean" and "unsaved" in field["description"]
+    assert "UNSAVED_CHANGES_PRESENT" in TOOL_DESCRIPTIONS["close_part"]
+
+
+def test_self_guarded_tools_exist_and_are_neither_reads_nor_document_operations():
+    from solidworks_mcp_pro.native.catalogue import DOCUMENT_OPERATIONS, SELF_GUARDED
+    assert SELF_GUARDED == {"rebuild"} and SELF_GUARDED <= set(contracts())
+    assert not SELF_GUARDED & (READ_ONLY | DOCUMENT_OPERATIONS)

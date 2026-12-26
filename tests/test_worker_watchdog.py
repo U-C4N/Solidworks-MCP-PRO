@@ -6,8 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from solidworks_mcp_pro.native import dialogs
+from solidworks_mcp_pro.backend import NativeBackend
+from solidworks_mcp_pro.native import dialogs, runtime
 from solidworks_mcp_pro.native import worker as worker_module
+from solidworks_mcp_pro.native.dialogs import find_solidworks_processes
 from solidworks_mcp_pro.native.errors import CadError
 from solidworks_mcp_pro.native.worker import StaWorker, annotate_current
 from test_independent_worker import Apartment, OwnedSession
@@ -244,3 +246,97 @@ def test_find_blocking_dialogs_caps_results():
 
 def test_find_blocking_dialogs_live_enumeration_does_not_raise():
     assert isinstance(dialogs.find_blocking_dialogs(), list)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_call_that_outlives_its_budget_returns_its_own_outcome(filter_calls, fails):
+    worker = StaWorker(OwnedSession, stall_seconds=0.05, dialog_probe=lambda: [])
+
+    def invoke(name, arguments):
+        time.sleep(0.12)
+        assert worker.health()["state"] == "stalled"
+        if fails:
+            raise ValueError("own failure")
+        return {"ok": True, "made": name}
+
+    engine = SimpleNamespace(_worker=worker, _session=SimpleNamespace(invoke=invoke))
+    engine.mcp = runtime._Dispatch(engine)
+    backend = NativeBackend.__new__(NativeBackend)
+    backend.runtime = engine
+    try:
+        for _ in range(20):
+            if fails:
+                with pytest.raises(ValueError, match="own failure"):
+                    await backend.call("add_box", {})
+            else:
+                assert (await backend.call("add_box", {}))["made"] == "add_box"
+            assert worker.health()["state"] == "idle"
+    finally:
+        worker.shutdown()
+
+
+@pytest.mark.parametrize("code", ["NATIVE_WORKER_STALLED", "WORKER_CLOSED", "NATIVE_QUEUE_FULL"])
+async def test_a_refused_drain_never_replaces_the_result(code):
+    from concurrent.futures import Future
+
+    class RefusingWorker:
+        def submit(self, function):
+            future = Future()
+            future.set_exception(CadError(code, "refused", mutation_started=False))
+            return future
+
+    async def call_tool(name, arguments):
+        return {"ok": True, "tool": name}
+
+    backend = NativeBackend.__new__(NativeBackend)
+    backend.runtime = SimpleNamespace(_worker=RefusingWorker(), mcp=SimpleNamespace(call_tool=call_tool))
+    assert (await backend.call("add_box", {}))["tool"] == "add_box"
+
+
+def test_shutdown_of_a_stalled_worker_is_bounded(filter_calls):
+    release = threading.Event()
+    worker = StaWorker(OwnedSession, stall_seconds=0.1, dialog_probe=lambda: [])
+    try:
+        worker.submit(lambda: release.wait(20))
+        assert wait_for(lambda: worker.health()["state"] == "stalled")
+        started = time.monotonic()
+        worker.shutdown()
+        assert time.monotonic() - started < 3
+    finally:
+        release.set()
+    # The abandoned thread still cleans up once its call returns.
+    assert wait_for(lambda: worker.health()["state"] == "closed")
+    assert wait_for(lambda: worker.session.disposals == [worker.thread_id])
+
+
+def test_shutdown_of_a_healthy_worker_waits_for_its_work(filter_calls):
+    worker = StaWorker(OwnedSession, dialog_probe=lambda: [])
+    done = []
+    worker.submit(lambda: (time.sleep(2.3), done.append(True)))
+    worker.shutdown()
+    assert done == [True] and worker.session.disposals == [worker.thread_id]
+
+
+def test_solidworks_processes_are_matched_by_exact_name(monkeypatch):
+    monkeypatch.setattr(dialogs, "_process_names", lambda: [(7, "sldworks_fs.exe"), (9, "sldworks.exe"), (3, "SLDWORKS.exe")],
+                        raising=False)
+    monkeypatch.setattr(dialogs, "_process_details", lambda pid: ("C:/SW/SLDWORKS.exe", 1000) if pid == 3 else (None, None),
+                        raising=False)
+    assert find_solidworks_processes() == [
+        {"pid": 3, "path": "C:/SW/SLDWORKS.exe", "working_set_bytes": 1000},
+        {"pid": 9, "path": None, "working_set_bytes": None}]
+
+
+def test_process_listing_failure_is_an_empty_list(monkeypatch):
+    def fail():
+        raise OSError("snapshot refused")
+    monkeypatch.setattr(dialogs, "_process_names", fail, raising=False)
+    assert find_solidworks_processes() == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Toolhelp needs Windows")
+def test_process_listing_reads_this_process():
+    import os
+    assert os.getpid() in {pid for pid, _name in dialogs._process_names()}
+    path, working_set = dialogs._process_details(os.getpid())
+    assert os.path.isfile(path) and working_set > 0

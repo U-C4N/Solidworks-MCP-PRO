@@ -37,7 +37,7 @@ async def test_visualize_routes_on_worker_without_action_keyword_collision(monke
     worker = Worker()
     app = object()
     calls = []
-    session = SimpleNamespace(_ensure=lambda: calls.append("ensure") or app,
+    session = SimpleNamespace(_reattach_if_gone=lambda: None, _ensure=lambda: calls.append("ensure") or app,
                               _require_model=lambda: calls.append("model"))
 
     def target(actual_app, **kwargs):
@@ -64,6 +64,7 @@ async def test_missing_session_model_prevents_scene_or_camera_bridge(monkeypatch
     monkeypatch.setattr(scene_bridge, "apply", lambda *args, **kwargs: pytest.fail("must not reach bridge"))
     backend = NativeBackend.__new__(NativeBackend)
     backend.upstream = SimpleNamespace(_worker=worker,
-        _session=SimpleNamespace(_ensure=lambda: object(), _require_model=missing))
+        _session=SimpleNamespace(_reattach_if_gone=lambda: None, _ensure=lambda: object(),
+                                 _require_model=missing))
     with pytest.raises(RuntimeError, match="No current model"):
         await backend.visualize(operation, document_path="model.sldasm")

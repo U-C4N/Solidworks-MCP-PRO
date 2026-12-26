@@ -19,6 +19,9 @@ OFFLINE = frozenset({"slice_mesh"})
 DOCUMENT_OPERATIONS = frozenset({"get_status", "new_part", "list_documents", "activate_document", "close_part",
     "save_part", "open_part", "new_assembly", "open_assembly", "save_assembly", "export", "screenshot", "make_drawing"})
 
+# Mutating tools that check edit rights themselves and record no undo unit.
+SELF_GUARDED = frozenset({"rebuild"})
+
 
 @lru_cache(maxsize=1)
 def contracts() -> dict:

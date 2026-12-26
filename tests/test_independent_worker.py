@@ -163,8 +163,9 @@ def test_capacity_rejects_overflow_instead_of_losing_or_running_work(apartment):
         assert started.wait(2)
         pending = worker.submit(lambda: called.append("accepted"))
         rejected = worker.submit(lambda: called.append("overflow"))
-        with pytest.raises(CadError, match="NATIVE_QUEUE_FULL"):
+        with pytest.raises(CadError, match="NATIVE_QUEUE_FULL") as overflow:
             rejected.result(timeout=2)
+        assert overflow.value.details["mutation_started"] is False
         release.set()
         first.result(timeout=2)
         pending.result(timeout=2)
@@ -222,8 +223,9 @@ def test_repeated_shutdown_disposes_once_and_never_reopens_queue(apartment):
     worker.shutdown()
     worker.shutdown()
     assert worker.session.disposals == [worker.thread_id]
-    with pytest.raises(CadError, match="WORKER_CLOSED"):
+    with pytest.raises(CadError, match="WORKER_CLOSED") as closed:
         worker.submit(lambda: "late").result(timeout=2)
+    assert closed.value.details["mutation_started"] is False
 
 
 def test_factory_failure_releases_successfully_initialized_com_apartment(apartment):

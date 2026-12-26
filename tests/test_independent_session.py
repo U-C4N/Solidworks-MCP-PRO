@@ -5,12 +5,15 @@ incorrect undo claims, incomplete restoration and execution against a new target
 without opening SOLIDWORKS or importing an external CAD engine.
 """
 from concurrent.futures import ThreadPoolExecutor
+import os
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from solidworks_mcp_pro.native.errors import CadError
-from solidworks_mcp_pro.native import binding
+from solidworks_mcp_pro.envelope import normalize_failure
+from solidworks_mcp_pro.native import binding, dialogs, session as session_module
 from solidworks_mcp_pro.native.session import NativeSession, same_object
 
 
@@ -31,6 +34,9 @@ class Feature:
 
     def GetFirstSubFeature(self):
         return None
+
+    def IsSuppressed(self):
+        return False
 
 
 class Selection:
@@ -118,7 +124,8 @@ class Model:
         return True
 
     def GetUpdateStamp(self):
-        return len(self.features)
+        # A parameter change moves the native stamp even without a new feature.
+        return len(self.features) * 1000 + int(self.native_parameter_mm)
 
     def IsOpenedReadOnly(self):
         return self.read_only
@@ -415,7 +422,7 @@ def test_undo_receipt_rejects_observed_feature_errors_left_behind(cad):
     assert caught.value.details["outcome_may_be_indeterminate"] is True
 
 
-def test_selection_mark_restoration_rejection_is_not_reported_as_success(cad):
+def test_selection_mark_restoration_rejection_is_reported_in_the_receipt(cad):
     session, model, app = cad
     model.SelectionManager.items = [(object(), 16)]
 
@@ -423,8 +430,8 @@ def test_selection_mark_restoration_rejection_is_not_reported_as_success(cad):
         model.SelectionManager.reject_mark = True
         return {"ok": True}
 
-    with pytest.raises(CadError):
-        session.run_guarded(create)
+    result = session.run_guarded(create)
+    assert result["ok"] is True and result["native_receipt"]["selection_restored"] is False
     assert app.CommandInProgress is False
 
 
@@ -436,9 +443,11 @@ def test_selection_restoration_failure_does_not_skip_command_cleanup(cad):
         model.SelectionManager.reject_add = True
         return {"ok": True}
 
-    with pytest.raises(CadError) as caught:
-        session.run_guarded(create)
-    assert "selection_restoration_error" in caught.value.details["native_receipt"]
+    result = session.run_guarded(create)
+    receipt = result["native_receipt"]
+    assert result["ok"] is True and "selection_not_restored" in receipt["warnings"]
+    assert receipt["selection_restored"] is False and receipt["selection_restoration_error"]
+    assert "outcome_may_be_indeterminate" not in result
     assert app.CommandInProgress is False
     assert model.ActiveView.EnableGraphicsUpdate is True
     assert model.FeatureManager.EnableFeatureTree is True
@@ -704,6 +713,7 @@ def test_native_close_forgets_ownership_before_its_handle_disconnects(cad, monke
     session, model, app = cad
     identity = DocumentIdentity()
     model._oleobj_ = identity
+    session.remember(model, created=True)
     other = SimpleNamespace(_oleobj_=DocumentIdentity())
     session.remember(other, editable=True, opened=True)
     monkeypatch.setattr(binding, "wrap", lambda value, interface: value)
@@ -714,7 +724,7 @@ def test_native_close_forgets_ownership_before_its_handle_disconnects(cad, monke
         pytest.fail("The native close invalidated this document handle")
 
     def native_close(native_title):
-        assert session.rights(model) == {"editable": False, "opened": False}
+        assert session.rights(model) == {"editable": False, "opened": False, "created": False}
         assert session.rights(other)["opened"] is True
         closed.append(native_title)
         identity.closed = True
@@ -729,7 +739,7 @@ def test_native_close_forgets_ownership_before_its_handle_disconnects(cad, monke
     assert session._model is None
     assert identity.comparisons_after_close == 0
     assert session.rights(other)["editable"] is True
-    assert session._documents_rights == [{"model": other, "editable": True, "opened": True}]
+    assert session._documents_rights == [{"model": other, "editable": True, "opened": True, "created": False}]
 
 
 def test_forget_matches_live_native_identity_without_changing_foreign_rights():
@@ -742,7 +752,7 @@ def test_forget_matches_live_native_identity_without_changing_foreign_rights():
     session.remember(foreign)
     foreign_record = session.rights(foreign)
     session.forget(alias)
-    assert session.rights(owned) == {"editable": False, "opened": False}
+    assert session.rights(owned) == {"editable": False, "opened": False, "created": False}
     assert session.rights(foreign) is foreign_record
     assert not foreign_record["editable"] and not foreign_record["opened"]
     assert session._documents_rights == [foreign_record]
@@ -756,7 +766,7 @@ def test_stale_owned_record_never_grants_rights_to_a_foreign_document():
     session.remember(stale, editable=True, opened=True)
     session.remember(preserved, editable=True, opened=True)
     stale._oleobj_.closed = True
-    assert session.rights(foreign) == {"editable": False, "opened": False}
+    assert session.rights(foreign) == {"editable": False, "opened": False, "created": False}
     session.remember(foreign)
     assert not session.rights(foreign)["editable"] and not session.rights(foreign)["opened"]
     assert session.rights(preserved)["editable"] and session.rights(preserved)["opened"]
@@ -781,3 +791,187 @@ def test_dispose_releases_session_references_and_rights_without_closing_user_doc
     assert session._topology_cache == {}
     assert app.ActiveDoc is model
     assert model.Extension.start_count == 0
+
+
+@pytest.mark.parametrize("finish_result", [True, False])
+@pytest.mark.parametrize("volume", [1250., None])
+@pytest.mark.parametrize("error", [CadError("FEATURE_NOT_UNIQUE", "no such sketch"), RuntimeError("bad input")])
+def test_a_refusal_before_any_change_is_never_undone_or_called_uncertain(cad, finish_result, volume, error):
+    session, model, app = cad
+    model.Extension.finish_result = finish_result
+    model.volume_mm3 = volume
+    selected = [(object(), 2)]
+    model.SelectionManager.items[:] = selected
+    # Without an empty undo unit, EditUndo2 would remove the user's own last step.
+    refusal = CadError(error.code, error.message) if isinstance(error, CadError) else error
+
+    def refuse():
+        raise refusal
+
+    with pytest.raises(CadError) as caught:
+        session.run_guarded(refuse)
+    details = caught.value.details
+    assert model.undo_count == 0
+    assert details["native_receipt"]["rollback"] == {"attempted": False, "not_needed": True}
+    assert details["mutation_started"] is False and "outcome_may_be_indeterminate" not in details
+    assert model.SelectionManager.items == selected and app.CommandInProgress is False
+    envelope = normalize_failure(caught.value.result())
+    assert envelope["mutation_started"] is False
+
+
+def test_a_handlers_own_uncertainty_survives_an_unchanged_model(cad):
+    session, model, _ = cad
+
+    def uncertain():
+        return {"ok": False, "code": "FILE_STATE", "outcome_may_be_indeterminate": True}
+
+    with pytest.raises(CadError) as caught:
+        session.run_guarded(uncertain)
+    assert model.undo_count == 0
+    assert caught.value.details["outcome_may_be_indeterminate"] is True
+    assert "mutation_started" not in caught.value.details
+
+
+@pytest.mark.parametrize("change", ["stamp", "configuration", "volume", "errors"])
+def test_any_single_sign_of_a_change_still_leads_to_undo(cad, change):
+    session, model, _ = cad
+
+    def edit():
+        if change == "stamp":
+            model.native_parameter_mm += 1
+        elif change == "configuration":
+            model.configuration = "Other"
+        elif change == "volume":
+            model.volume_mm3 += 1
+        else:
+            model.features[0].error = 9
+        raise CadError("LATE_REFUSAL", "failed after an edit")
+
+    with pytest.raises(CadError) as caught:
+        session.run_guarded(edit)
+    assert model.undo_count == 1
+    assert caught.value.details["native_receipt"]["rollback"]["verified"] is True
+
+
+def test_an_unreadable_update_stamp_never_counts_as_unchanged(cad):
+    session, model, _ = cad
+    model.GetUpdateStamp = lambda: (_ for _ in ()).throw(RuntimeError("unavailable"))
+
+    def refuse():
+        raise CadError("LATE_REFUSAL", "refused")
+
+    with pytest.raises(CadError):
+        session.run_guarded(refuse)
+    assert model.undo_count == 1
+
+
+def test_a_refusal_code_raised_mid_edit_is_not_reported_as_harmless(cad):
+    session, model, _ = cad
+    model.Extension.finish_result = False
+
+    def edit():
+        mutate(model)
+        raise CadError("DOCUMENT_NOT_AUTHORIZED", "refused halfway", mutation_started=False)
+
+    with pytest.raises(CadError) as caught:
+        session.run_guarded(edit)
+    envelope = normalize_failure(caught.value.result())
+    assert envelope["outcome_may_be_indeterminate"] is True
+    assert envelope["mutation_started"] is True and envelope["retryable"] is False
+
+
+class ComFailure(RuntimeError):
+    def __init__(self, hresult):
+        super().__init__(f"com_error({hresult})")
+        self.hresult = hresult
+
+
+class LiveApp(App):
+    def RevisionNumber(self):
+        return "34.0"
+
+    def GetDocuments(self):
+        return [self.ActiveDoc]
+
+
+class DeadApp:
+    def __getattr__(self, name):
+        raise ComFailure(-2147023174)
+
+
+def running_object(monkeypatch, app):
+    """Install a running-object table that holds app, or refuses when app is None."""
+    def get(prog_id):
+        assert prog_id == "SldWorks.Application"
+        if app is None:
+            raise RuntimeError("Operation unavailable")
+        return app
+    client = SimpleNamespace(GetActiveObject=get)
+    monkeypatch.setitem(sys.modules, "win32com", SimpleNamespace(client=client))
+    monkeypatch.setitem(sys.modules, "win32com.client", client)
+    monkeypatch.setattr(session_module, "os", SimpleNamespace(name="nt", path=os.path))
+
+
+@pytest.mark.parametrize("tool", ["list_documents", "list_features", "get_status"])
+def test_every_call_attaches_again_after_solidworks_restarted(monkeypatch, tool):
+    session = NativeSession(DeadApp())
+    session._model = object()
+    app = LiveApp(Model())
+    running_object(monkeypatch, app)
+    result = session.invoke(tool, {})
+    assert result["ok"] is True, result
+    assert session._sw is app
+
+
+def test_offline_tools_never_look_for_solidworks(monkeypatch):
+    session = NativeSession()
+    monkeypatch.setattr(session, "_reattach_if_gone", lambda: pytest.fail("offline tool touched CAD"))
+    monkeypatch.setattr(session, "slice_mesh", lambda: {"ok": True}, raising=False)
+    assert session.invoke("slice_mesh", {})["ok"] is True
+
+
+@pytest.mark.parametrize("hresult", [-2147417848, -2147220995, -2147023174])
+@pytest.mark.parametrize("tool", ["list_features", "add_box"])
+def test_a_connection_lost_during_a_call_is_named(monkeypatch, hresult, tool):
+    model = Model()
+    session = NativeSession(LiveApp(model))
+    session.remember(model, editable=True)
+
+    def lost():
+        raise ComFailure(hresult)
+
+    lost.__name__ = tool
+    monkeypatch.setattr(session, tool, lost, raising=False)
+    result = session.invoke(tool, {})
+    assert result["code"] == "CAD_DISCONNECTED" and result["outcome_may_be_indeterminate"] is True
+    assert "get_status" in result["hint"]
+    assert normalize_failure(result)["mutation_started"] is True
+
+
+def test_other_com_errors_keep_their_own_report(monkeypatch):
+    session = NativeSession(LiveApp(Model()))
+
+    def list_features():
+        raise ComFailure(-2147467259)
+
+    monkeypatch.setattr(session, "list_features", list_features, raising=False)
+    assert session.invoke("list_features", {})["code"] == "NATIVE_API_ERROR"
+
+
+@pytest.mark.parametrize("tool", ["get_status", "list_documents", "list_features"])
+def test_a_running_but_unreachable_solidworks_is_not_called_missing(monkeypatch, tool):
+    running_object(monkeypatch, None)
+    monkeypatch.setattr(dialogs, "find_solidworks_processes",
+                        lambda: [{"pid": 321, "path": None, "working_set_bytes": None}])
+    result = NativeSession().invoke(tool, {})
+    assert result["code"] == "SOLIDWORKS_NOT_ATTACHABLE" and result["process_ids"] == [321]
+    assert "privilege" in result["error"] and "starting" in result["error"]
+    assert normalize_failure(result)["mutation_started"] is False
+
+
+def test_without_a_solidworks_process_the_advice_is_to_start_it(monkeypatch):
+    running_object(monkeypatch, None)
+    session = NativeSession()
+    assert session.invoke("list_features", {})["code"] == "NOT_CONNECTED"
+    status = session.invoke("get_status", {})
+    assert status["ok"] is True and status["connected"] is False

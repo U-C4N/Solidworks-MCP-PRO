@@ -11,9 +11,59 @@ import traceback
 from types import MethodType
 from uuid import uuid4
 
-from . import binding, preference_guard, ENGINE_ID
-from .catalogue import DOCUMENT_OPERATIONS, OFFLINE, READ_ONLY, contracts, handler
+from . import binding, dialogs, preference_guard, ENGINE_ID
+from .catalogue import DOCUMENT_OPERATIONS, OFFLINE, READ_ONLY, SELF_GUARDED, contracts, handler
 from .errors import CadError
+
+
+# RPC_E_DISCONNECTED, CO_E_OBJNOTCONNECTED and RPC_S_SERVER_UNAVAILABLE.
+DISCONNECT_CODES = frozenset({-2147417848, -2147220995, -2147023174})
+# Mass-reader codes of a document that simply has no measurable solid.
+UNMEASURABLE_CODES = frozenset({"NO_SOLID_GEOMETRY", "MASS_UNAVAILABLE", "SOLID_MASS_UNAVAILABLE"})
+_UNCERTAIN = ("outcome_may_be_indeterminate", "changes_may_remain", "partial_state_possible")
+
+
+def disconnected(exc) -> CadError | None:
+    """CAD_DISCONNECTED when exc, or the error that caused it, is a lost COM connection."""
+    cause = exc
+    for _ in range(10):
+        if cause is None:
+            return None
+        if getattr(cause, "hresult", None) in DISCONNECT_CODES:
+            details = {key: value for key, value in (getattr(exc, "details", None) or {}).items()
+                       if key != "mutation_started"}
+            details.update(outcome_may_be_indeterminate=True, native_error=str(cause)[:500],
+                           hint="Call get_status to attach again and see which documents are open, then check "
+                                "the model before repeating the call.")
+            return CadError("CAD_DISCONNECTED",
+                            "SOLIDWORKS or the document closed or stopped responding during this call.", **details)
+        cause = cause.__cause__
+    return None
+
+
+def _uncertain(failure) -> bool:
+    """Whether a handler said itself that its own work may remain."""
+    details = getattr(failure, "details", None) or {}
+    nested = details.get("failure")
+    return any(source.get(flag) is True for source in (details, nested if isinstance(nested, dict) else {})
+               for flag in _UNCERTAIN)
+
+
+def _same_signature(before, after) -> bool:
+    if any(before[key] != after[key] for key in ("features", "native_errors", "configuration")):
+        return False
+    old, new = before["volume_mm3"], after["volume_mm3"]
+    if old is None or new is None:
+        return old is new
+    return math.isclose(new, old, rel_tol=1e-9, abs_tol=1e-6)
+
+
+def _component_paths(assembly_model) -> set[str]:
+    components = binding.wrap(assembly_model, "IAssemblyDoc").GetComponents(False) or ()
+    if not isinstance(components, (list, tuple)) or len(components) > 10000:
+        raise CadError("COMPONENT_INVENTORY_INVALID", "Cannot verify retained source references.")
+    paths = (str(binding.wrap(component, "IComponent2").GetPathName()) for component in components)
+    return {os.path.normcase(path) for path in paths if path}
 
 
 def same_object(first, second) -> bool:
@@ -24,7 +74,7 @@ def same_object(first, second) -> bool:
     except Exception as exc:
         # A closed native document can leave a disconnected Python proxy.
         # Comparing IUnknown identities may itself call QueryInterface.
-        if getattr(exc, "hresult", None) in (-2147417848, -2147220995, -2147023174):
+        if getattr(exc, "hresult", None) in DISCONNECT_CODES:
             return False
         raise
 
@@ -91,6 +141,13 @@ class NativeSession:
             raw = win32com.client.GetActiveObject("SldWorks.Application")
         except Exception:
             if not launch:
+                processes = dialogs.find_solidworks_processes()
+                if processes:
+                    raise CadError(
+                        "SOLIDWORKS_NOT_ATTACHABLE",
+                        "SOLIDWORKS is running but cannot be reached: it is still starting or closing, or it and "
+                        "this server run at different privilege levels (one of them as administrator).",
+                        process_ids=[process["pid"] for process in processes], mutation_started=False) from None
                 return None
             raw = win32com.client.Dispatch("SldWorks.Application")
         self._sw = binding.wrap(raw, "ISldWorks")
@@ -105,8 +162,7 @@ class NativeSession:
             except Exception as exc:
                 # Do not reinterpret a busy/hung COM application as a license to
                 # start another instance. Only a disconnected object is retired.
-                code = getattr(exc, "hresult", None)
-                if code not in (-2147417848, -2147220995, -2147023174):
+                if getattr(exc, "hresult", None) not in DISCONNECT_CODES:
                     raise
                 self._sw, self._model = None, None
                 self._preferences_checked = False
@@ -136,24 +192,51 @@ class NativeSession:
             raise CadError("DOCUMENT_INVENTORY_INVALID", "Native document inventory is unavailable or oversized.")
         return [binding.wrap(document, "IModelDoc2") for document in raw]
 
-    def remember(self, model, *, editable=False, opened=False):
+    def remember(self, model, *, editable=False, opened=False, created=False):
+        """Add rights to a document; none is ever taken back.
+
+        created marks a document this server made, whose unsaved state is not the user's work.
+        """
         self._check_thread()
         for record in self._documents_rights:
             if same_object(record["model"], model):
-                record.update(editable=record["editable"] or editable, opened=record["opened"] or opened)
+                record.update(editable=record["editable"] or editable, opened=record["opened"] or opened,
+                              created=record.get("created", False) or created)
                 return
-        self._documents_rights.append({"model": model, "editable": editable, "opened": opened})
+        self._documents_rights.append({"model": model, "editable": editable, "opened": opened,
+                                       "created": created})
 
     def rights(self, model):
         self._check_thread()
-        return next((record for record in self._documents_rights if same_object(record["model"], model)),
-                    {"editable": False, "opened": False})
+        for record in self._documents_rights:
+            if same_object(record["model"], model):
+                record.setdefault("created", False)
+                return record
+        return {"editable": False, "opened": False, "created": False}
 
     def forget(self, model):
         """Retire ownership before CloseDoc can invalidate its COM proxies."""
         self._check_thread()
         self._documents_rights = [record for record in self._documents_rights
                                  if not same_object(record["model"], model)]
+
+    def drop_target(self):
+        """Forget a target whose native document is gone, without calling its proxy."""
+        self._check_thread()
+        self._documents_rights = [record for record in self._documents_rights if record["model"] is not self._model]
+        self._model = None
+        self._topology_cache = {}
+
+    def _kept_by_assemblies(self, documents) -> set[str]:
+        """Component paths of the given assemblies, which keep those documents loaded."""
+        paths = set()
+        for document in documents:
+            try:
+                if int(document.GetType()) == 2:
+                    paths |= _component_paths(document)
+            except Exception:
+                continue  # Its hidden components are then protected like any other document.
+        return paths
 
     def close_document(self, model, *, allow_referenced_hidden=False):
         """Close one document without SOLIDWORKS retiring other hidden models."""
@@ -177,8 +260,12 @@ class NativeSession:
                     raise CadError("FRAME_VISIBILITY_UNVERIFIED", "Cannot keep the original hidden application frame protected.")
             # CloseDoc also closes *all* non-active hidden documents. Protect
             # their UI lifetime first, regardless of this session's edit rights.
-            for doc, visible in visibility:
-                if not visible:
+            # Components of an assembly that stays open are kept by it, and
+            # showing each of them could open hundreds of windows.
+            hidden = [doc for doc, visible in visibility if not visible]
+            kept = self._kept_by_assemblies(others) if hidden else set()
+            for doc in hidden:
+                if not kept or os.path.normcase(str(doc.GetPathName())) not in kept:
                     changed.append(doc)
                     doc.Visible = True
                     if not bool(doc.Visible):
@@ -194,15 +281,8 @@ class NativeSession:
                 # reference and hidden native window, never a generic bypass.
                 referenced = False
                 if allow_referenced_hidden and path and len(matches) == 1 and not bool(matches[0].Visible):
-                    for doc in others:
-                        if int(doc.GetType()) == 2:
-                            components = binding.wrap(doc, "IAssemblyDoc").GetComponents(False) or ()
-                            if not isinstance(components, (list, tuple)) or len(components) > 10000:
-                                raise CadError("COMPONENT_INVENTORY_INVALID", "Cannot verify retained source references.")
-                            referenced = any(os.path.normcase(str(binding.wrap(c, "IComponent2").GetPathName()))
-                                             == os.path.normcase(path) for c in components)
-                            if referenced:
-                                break
+                    referenced = any(int(doc.GetType()) == 2 and os.path.normcase(path) in _component_paths(doc)
+                                     for doc in others)
                 if not referenced:
                     raise CadError("DOCUMENT_CLOSE_UNVERIFIED", "The requested document remains open.")
                 retained = True
@@ -217,7 +297,8 @@ class NativeSession:
                 try:
                     survivor = next((doc for doc in self._open_documents() if same_object(doc, model)), None)
                     if survivor is not None:
-                        self.remember(survivor, editable=original_rights["editable"], opened=original_rights["opened"])
+                        self.remember(survivor, editable=original_rights["editable"], opened=original_rights["opened"],
+                                      created=original_rights["created"])
                 except Exception:
                     pass
         finally:
@@ -478,6 +559,21 @@ class NativeSession:
             if retained is False or int(manager.GetSelectedObjectMark(index)) != mark:
                 raise CadError("SELECTION_RESTORATION_FAILED", "Native selection marks could not be restored.")
 
+    @staticmethod
+    def _update_stamp(model):
+        try:
+            return int(model.GetUpdateStamp())
+        except Exception:
+            return None  # An unreadable stamp never proves that nothing changed.
+
+    def _unchanged(self, model, snapshot, stamp) -> bool:
+        if snapshot is None or stamp is None or self._update_stamp(model) != stamp:
+            return False
+        try:
+            return _same_signature(snapshot, self._snapshot(model))
+        except Exception:
+            return False
+
     def _postconditions(self, model, before):
         if not same_object(binding.wrap(self._ensure().ActiveDoc, "IModelDoc2"), model):
             raise CadError("ACTIVE_DOCUMENT_CHANGED", "The active target changed during native execution.",
@@ -495,12 +591,13 @@ class NativeSession:
         """Record a native undo unit and keep restoration inside STA ownership."""
         self._check_thread()
         name = getattr(function, "__name__", "native_operation")
-        if name in DOCUMENT_OPERATIONS or name in READ_ONLY:
+        if name in DOCUMENT_OPERATIONS or name in READ_ONLY or name in SELF_GUARDED:
             return function(*args, **kwargs)
         model = self._require_editable()
         original_command = self._command_in_progress(True)
         snapshot, extension, recording, finished = None, None, False, False
         failure, value = None, None
+        stamp, unchanged = None, False
         receipt = {"operation": name, "native_engine": ENGINE_ID, "undo_recorded": False,
                    "rollback": {"attempted": False}}
         try:
@@ -508,6 +605,7 @@ class NativeSession:
             extension = binding.wrap(model.Extension, "IModelDocExtension")
             extension.StartRecordingUndoObject()
             recording = True
+            stamp = self._update_stamp(model)
             with self._quiet_ui():
                 value = function(*args, **kwargs)
                 if not isinstance(value, dict) or value.get("ok") is not True:
@@ -532,15 +630,18 @@ class NativeSession:
                         receipt["warning"] = "Native undo unit unavailable; successful native readback is not a rollback assurance."
                 except Exception as exc:
                     failure = failure or CadError("UNDO_RECORD_FINISH_FAILED", str(exc), outcome_may_be_indeterminate=True)
-            if failure is not None and recording and finished and target_retained:
+            if failure is not None and recording and target_retained:
+                # EditUndo2 after an edit that never happened could take back
+                # the user's own last step instead.
+                unchanged = self._unchanged(model, snapshot, stamp)
+            if unchanged:
+                receipt["rollback"]["not_needed"] = True
+            elif failure is not None and recording and finished and target_retained:
                 receipt["rollback"]["attempted"] = True
                 try:
                     model.EditUndo2(1)
                     after = self._snapshot(model)
-                    verified = (after["features"] == snapshot["features"] and after["configuration"] == snapshot["configuration"]
-                        and after["native_errors"] == snapshot["native_errors"]
-                        and snapshot["volume_mm3"] is not None and after["volume_mm3"] is not None and math.isclose(
-                            after["volume_mm3"], snapshot["volume_mm3"], rel_tol=1e-9, abs_tol=1e-6))
+                    verified = snapshot["volume_mm3"] is not None and _same_signature(snapshot, after)
                     receipt["rollback"].update(verified=bool(verified), scope="native undo plus feature/configuration/volume signature")
                 except Exception as exc:
                     receipt["rollback"].update(verified=False, error=str(exc))
@@ -552,8 +653,9 @@ class NativeSession:
                     receipt["selection_restored"] = False
                     receipt["selection_restore_skipped"] = "Active target changed; foreign document was preserved."
             except Exception as exc:
-                receipt["selection_restoration_error"] = str(exc)
-                failure = failure or exc
+                # The edit itself stands, so a lost selection is only a warning.
+                receipt.update(selection_restored=False, selection_restoration_error=str(exc))
+                receipt.setdefault("warnings", []).append("selection_not_restored")
             if original_command is not None:
                 try:
                     self._command_in_progress(original_command)
@@ -563,16 +665,23 @@ class NativeSession:
             self.last_receipt = receipt
             self._topology_cache = {}
         if failure is not None:
+            if unchanged and not _uncertain(failure):
+                state = {"mutation_started": False}
+            elif receipt["rollback"].get("verified"):
+                state = {}
+            else:
+                state = {"outcome_may_be_indeterminate": True}
+                if recording and not unchanged:
+                    # Said outright, or a code such as DOCUMENT_NOT_AUTHORIZED reads as harmless.
+                    state["mutation_started"] = True
             if isinstance(failure, CadError):
-                failure.details["native_receipt"] = receipt
-                if not receipt["rollback"].get("verified"):
-                    failure.details["outcome_may_be_indeterminate"] = True
+                failure.details.update(state, native_receipt=receipt)
                 raise failure
             frames = [{"file": frame.filename.replace("\\", "/").rsplit("/", 1)[-1],
                        "function": frame.name, "line": frame.lineno}
                       for frame in traceback.extract_tb(failure.__traceback__)[-6:]]
             raise CadError("NATIVE_OPERATION_FAILED", str(failure), native_receipt=receipt, native_trace=frames,
-                           outcome_may_be_indeterminate=not receipt["rollback"].get("verified")) from failure
+                           **state) from failure
         return {**value, "native_receipt": receipt}
 
     def feature_result(self, feature, name=None, **extra):
@@ -589,7 +698,7 @@ class NativeSession:
         try:
             result.update(self.get_mass_properties())
         except Exception as exc:
-            if getattr(exc, "code", None) not in {"NO_SOLID_GEOMETRY", "MASS_UNAVAILABLE", "SOLID_MASS_UNAVAILABLE"}:
+            if getattr(exc, "code", None) not in UNMEASURABLE_CODES:
                 raise
             result["measurement_warning"] = str(exc)
         return result
@@ -598,6 +707,8 @@ class NativeSession:
         self._check_thread()
         started = time.perf_counter()
         try:
+            if name not in OFFLINE:
+                self._reattach_if_gone()
             function = getattr(self, name)
             if name in READ_ONLY or name in OFFLINE or name in DOCUMENT_OPERATIONS:
                 result = function(**arguments)
@@ -605,15 +716,20 @@ class NativeSession:
                 result = self.run_guarded(function, **arguments)
             if not isinstance(result, dict):
                 raise CadError("NATIVE_RESULT_INVALID", "Native operations must return structured evidence.")
-        except CadError as exc:
-            result = exc.result()
         except Exception as exc:
-            frames = [{"file": frame.filename.replace("\\", "/").rsplit("/", 1)[-1],
-                       "function": frame.name, "line": frame.lineno}
-                      for frame in traceback.extract_tb(exc.__traceback__)[-6:]]
-            result = {"ok": False, "code": "NATIVE_API_ERROR", "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
-                      "native_trace": frames}
+            result = self._failed(exc)
         return {**result, "native_engine": ENGINE_ID, "native_duration_ms": round((time.perf_counter() - started) * 1000, 3)}
+
+    @staticmethod
+    def _failed(exc):
+        exc = disconnected(exc) or exc
+        if isinstance(exc, CadError):
+            return exc.result()
+        frames = [{"file": frame.filename.replace("\\", "/").rsplit("/", 1)[-1],
+                   "function": frame.name, "line": frame.lineno}
+                  for frame in traceback.extract_tb(exc.__traceback__)[-6:]]
+        return {"ok": False, "code": "NATIVE_API_ERROR", "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
+                "native_trace": frames}
 
     def __getattr__(self, name):
         if name not in contracts():

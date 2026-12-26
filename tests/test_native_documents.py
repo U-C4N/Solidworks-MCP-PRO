@@ -78,7 +78,7 @@ class Document:
         self.save_calls.append((path, version, options))
         if type(self.save_result) is int and self.save_result == 0 or self.save_result is True:
             Path(path).write_bytes(b'offline native-file fixture')
-            if Path(path).suffix.lower() in {'.sldprt', '.sldasm', '.slddrw'}:
+            if Path(path).suffix.lower() in {'.sldprt', '.sldasm', '.slddrw'} and not options & 2:
                 self.path, self.dirty = path, False
         return self.save_result
 
@@ -349,7 +349,7 @@ def cad(tmp_path, monkeypatch):
     app.ActiveDoc = model
     session = NativeSession(app)
     session._model = model
-    session.remember(model, editable=True, opened=True)
+    session.remember(model, editable=True, opened=True, created=True)
     original_forget = session.forget
     def forget(document):
         app.events.append(('forget', document.GetTitle()))
@@ -368,7 +368,7 @@ def coupled_cad(cad):
     app.ActiveDoc = target
     session = NativeSession(app)
     session._model = target
-    session.remember(target, editable=True, opened=True)
+    session.remember(target, editable=True, opened=True, created=True)
     return session, app, target, foreign
 
 
@@ -390,7 +390,7 @@ def background_session(app):
     app.Frame = None
     session = NativeSession(app)
     session._model = target
-    session.remember(target, editable=True, opened=True)
+    session.remember(target, editable=True, opened=True, created=True)
     return session, target, foreign
 
 
@@ -1055,7 +1055,7 @@ def test_close_with_save_requires_edit_rights_not_just_ownership(cad):
         d.close_part(session, save=True)
     assert caught.value.code == 'DOCUMENT_NOT_AUTHORIZED'
     assert model.save_calls == [] and not model.closed
-    result = d.close_part(session)
+    result = d.close_part(session, discard_changes=True)
     assert model.closed and result['saved'] is False
 
 
@@ -1088,7 +1088,9 @@ def test_save_part_over_its_own_file_requires_edit_rights(cad, tmp_path):
     assert caught.value.code == 'DOCUMENT_NOT_AUTHORIZED'
     assert model.save_calls == []
     copy = d.save_part(session, str(tmp_path / 'copy.sldprt'))
-    assert copy['saved'] is True and len(model.save_calls) == 1
+    assert copy['saved'] is True and copy['saved_as_copy'] is True
+    assert [call[2] for call in model.save_calls] == [3]
+    assert model.path == own and copy['document_path'] == own and model.dirty
 
 
 def test_save_part_over_its_own_file_with_edit_rights_saves(cad):
@@ -1151,3 +1153,284 @@ def test_drawing_finds_a_localized_isometric_by_orientation(cad, tmp_path):
     assert ('*Isométrique', -1) in source.named_view_calls
     assert [event[2] for event in app.events if event[0] == 'model_view'] == ['*Isométrique']
     assert result['isometric_view'] == '*Isométrique' and result['source_view_changed'] is True
+
+
+class ComError(RuntimeError):
+    def __init__(self, hresult):
+        super().__init__(f'com_error({hresult})')
+        self.hresult = hresult
+
+
+@pytest.mark.parametrize('rights', [{'editable': False, 'opened': True}, {'editable': True, 'opened': False},
+                                    {'editable': True, 'opened': True}])
+def test_close_refuses_to_drop_unsaved_changes_of_a_document_it_did_not_create(cad, rights):
+    session, app, model = cad
+    set_rights(session, model, **rights)
+    with pytest.raises(CadError) as caught:
+        d.close_part(session)
+    assert caught.value.code == 'UNSAVED_CHANGES_PRESENT'
+    assert caught.value.details['mutation_started'] is False
+    assert 'Source' in caught.value.message and 'save=true or discard_changes=true' in caught.value.message
+    assert not model.closed and session._model is model and app.events == []
+    result = d.close_part(session, discard_changes=True)
+    assert model.closed and result['discarded_unsaved_changes'] is True
+
+
+def test_close_of_a_clean_document_reports_that_nothing_was_discarded(cad):
+    session, app, model = cad
+    set_rights(session, model, editable=False, opened=True)
+    model.dirty = False
+    result = d.close_part(session)
+    assert result['discarded_unsaved_changes'] is False and result['still_referenced'] is False
+
+
+def test_close_after_saving_discards_nothing(cad):
+    session, app, model = cad
+    set_rights(session, model, editable=True, opened=True)
+    result = d.close_part(session, save=True)
+    assert result['saved'] is True and result['discarded_unsaved_changes'] is False
+
+
+@pytest.mark.parametrize('arguments', [{'save': True, 'discard_changes': True}, {'discard_changes': 1}])
+def test_close_rejects_contradictory_or_untyped_arguments(cad, arguments):
+    session, app, model = cad
+    with pytest.raises(CadError) as caught:
+        d.close_part(session, **arguments)
+    assert caught.value.code == 'INVALID_ARGUMENT' and not model.closed and not model.save_calls
+
+
+@pytest.mark.parametrize('kind,function', [(1, d.new_part), (2, d.new_assembly)])
+def test_a_document_the_server_created_closes_without_asking(cad, tmp_path, kind, function):
+    session, app, original = cad
+    install_template(app, tmp_path, kind)
+    function(session)
+    created = session._model
+    assert session.rights(created)['created'] is True
+    result = d.close_part(session)
+    assert created.closed and result['discarded_unsaved_changes'] is True
+
+
+def test_rights_without_a_created_key_report_false_and_created_is_kept(cad):
+    session, app, model = cad
+    set_rights(session, model, editable=True, opened=True)
+    assert session.rights(model)['created'] is False
+    session.remember(model, created=True)
+    session.remember(model)
+    assert session.rights(model)['created'] is True
+    assert session.rights(Document(app, 'Other')) == {'editable': False, 'opened': False, 'created': False}
+
+
+def install_import(session, app, monkeypatch, mass):
+    app.GetImportFileData = lambda path: None
+    def load(path, arguments, data, errors):
+        model = Document(app, f'Import{len(app.documents)}')
+        app.documents.append(model)
+        app.ActiveDoc = model
+        return model, 0
+    app.LoadFile4 = load
+    monkeypatch.setattr(session, 'get_mass_properties', mass, raising=False)
+
+
+def test_surface_only_import_succeeds_with_a_measurement_warning(cad, tmp_path, monkeypatch):
+    session, app, original = cad
+    def no_solids():
+        raise CadError('NO_SOLID_GEOMETRY', 'no positive solid volume')
+    install_import(session, app, monkeypatch, no_solids)
+    path = tmp_path / 'surfaces.step'
+    path.write_bytes(b'surface fixture')
+    result = d.open_part(session, str(path))
+    assert result['ok'] is True and 'no positive solid volume' in result['measurement_warning']
+    assert result['title'] == 'Import1' and session._model is app.ActiveDoc
+    assert session.rights(session._model)['created'] is True
+    assert d.close_part(session)['discarded_unsaved_changes'] is True
+
+
+def test_import_still_reports_an_unrelated_measurement_failure(cad, tmp_path, monkeypatch):
+    session, app, original = cad
+    def broken():
+        raise CadError('NATIVE_BINDING_UNAVAILABLE', 'no metadata')
+    install_import(session, app, monkeypatch, broken)
+    path = tmp_path / 'part.step'
+    path.write_bytes(b'fixture')
+    with pytest.raises(CadError, match='NATIVE_BINDING_UNAVAILABLE'):
+        d.open_part(session, str(path))
+
+
+def test_save_as_with_edit_rights_moves_the_document_to_the_new_file(cad, tmp_path):
+    session, app, model = cad
+    result = d.save_part(session, str(tmp_path / 'next.sldprt'))
+    assert [call[1:] for call in model.save_calls] == [(0, 1)]
+    assert result['saved_as_copy'] is False and result['document_path'] == model.path == result['path']
+
+
+def test_save_assembly_without_edit_rights_writes_a_copy(cad, tmp_path):
+    session, app, part = cad
+    path = tmp_path / 'top.sldasm'
+    path.write_bytes(b'saved assembly fixture')
+    assembly = Document(app, 'Top', kind=2, path=path)
+    app.documents.append(assembly)
+    app.ActiveDoc = session._model = assembly
+    result = d.save_assembly(session, str(tmp_path / 'copy.sldasm'))
+    assert result['saved_as_copy'] is True and result['document_path'] == assembly.path == str(path)
+    assert [call[2] for call in assembly.save_calls] == [3]
+
+
+def test_copy_that_moved_the_user_document_is_not_a_success(cad, tmp_path):
+    session, app, model = cad
+    set_rights(session, model, editable=False, opened=False)
+    save = model.SaveAs3
+    model.SaveAs3 = lambda path, version, options: save(path, version, 1)
+    with pytest.raises(CadError) as caught:
+        d.save_part(session, str(tmp_path / 'copy.sldprt'))
+    assert caught.value.code == 'NATIVE_SAVE_UNVERIFIED'
+    assert caught.value.details['outcome_may_be_indeterminate'] is True
+
+
+class HiddenComponent(Document):
+    """Counts native window writes, as each one may open a window."""
+    def __init__(self, *args, **kwargs):
+        self.visible_writes = []
+        super().__init__(*args, **kwargs)
+        self.visible_writes.clear()
+
+    @property
+    def Visible(self):
+        return self._shown
+
+    @Visible.setter
+    def Visible(self, value):
+        self.visible_writes.append(bool(value))
+        self._shown = bool(value)
+
+
+def test_close_of_a_component_leaves_the_assembly_and_its_hidden_parts_alone(cad, tmp_path):
+    session, app, source = cad
+    assembly = Document(app, 'Top', kind=2, path=tmp_path / 'top.sldasm')
+    assembly.Visible = True
+    parts = [HiddenComponent(app, f'Part{i}', path=tmp_path / f'part{i}.sldprt') for i in range(5)]
+    foreign = HiddenComponent(app, 'Foreign', path=tmp_path / 'foreign.sldprt')
+    assembly.GetComponents = lambda top_only: tuple(
+        SimpleNamespace(GetPathName=lambda path=part.path: path.upper()) for part in parts)
+    app.documents = [assembly, *parts, foreign]
+    target = app.ActiveDoc = session._model = parts[0]
+    target.dirty = False
+    set_rights(session, target, editable=True, opened=False)
+    def close(title):
+        app.events.append(('close', title))
+        target._shown = False
+        app.ActiveDoc = assembly
+    app.CloseDoc = close
+    result = d.close_part(session)
+    assert result['ok'] is True and result['still_referenced'] is True
+    assert result['discarded_unsaved_changes'] is False
+    assert all(part.visible_writes == [] for part in parts)
+    assert foreign.visible_writes == [True, False]
+
+
+@pytest.mark.parametrize('writes_target', [False, True])
+def test_component_export_lists_new_and_rewritten_files_only(cad, tmp_path, writes_target):
+    session, app, model = cad
+    folder = tmp_path / 'out'
+    folder.mkdir()
+    untouched = folder / 'old.stl'
+    untouched.write_bytes(b'older export')
+    runs = []
+    def export_components(path, version, options):
+        runs.append(path)
+        names = ['Top - Pin-1.stl', 'Top - Plate-1.stl', *(['Top.stl'] if writes_target else [])]
+        for name in names:
+            (folder / name).write_bytes(b'x' * (10 + len(runs)))
+        return 0
+    model.SaveAs3 = export_components
+    expected = {'Top - Pin-1.stl', 'Top - Plate-1.stl', *(['Top.stl'] if writes_target else [])}
+    for _ in range(2):
+        result = d.export(session, str(folder / 'Top.stl'), per_component=True)
+        assert {Path(item['path']).name for item in result['files']} == expected
+    model.SaveAs3 = lambda *args: 0
+    with pytest.raises(CadError) as caught:
+        d.export(session, str(folder / 'Top.stl'), per_component=True)
+    assert caught.value.code == 'NATIVE_FILE_OUTPUT_MISSING'
+
+
+def status_app(app):
+    app.RevisionNumber = lambda: '34.0'
+    app.GetProcessID = lambda: 4711
+
+
+@pytest.mark.parametrize('proxy', ['raises', 'readable', 'plain_error'])
+def test_status_reports_and_forgets_a_target_the_user_closed(cad, tmp_path, proxy):
+    session, app, model = cad
+    status_app(app)
+    other = Document(app, 'Other', path=tmp_path / 'other.sldprt')
+    app.documents = [other]
+    app.ActiveDoc = other
+    if proxy == 'raises':
+        def gone():
+            raise ComError(-2147417848)
+        model.GetTitle = gone
+    elif proxy == 'plain_error':
+        model.closed = True
+    result = d.get_status(session)
+    assert result['ok'] is True and result['target_lost'] is True and result['current_part'] is None
+    assert result['active_document']['title'] == 'Other'
+    assert session._model is None and session._documents_rights == []
+    again = d.get_status(session)
+    assert 'target_lost' not in again and again['current_part'] is None
+
+
+def test_status_does_not_forget_a_target_while_solidworks_is_busy(cad):
+    session, app, model = cad
+    status_app(app)
+    def busy(*args):
+        raise ComError(-2147418111)
+    model.GetTitle = app.GetDocuments = busy
+    with pytest.raises(ComError):
+        d.get_status(session)
+    assert session._model is model
+
+
+def test_status_names_the_process_and_recorded_runtime_errors(cad, monkeypatch):
+    from solidworks_mcp_pro.native import message_filter
+    session, app, model = cad
+    status_app(app)
+    monkeypatch.setattr(message_filter, 'last_install_error', None)
+    clean = d.get_status(session)
+    assert clean['process_id'] == 4711 and clean['current_part'] == 'Source' and 'warnings' not in clean
+    session.preference_restore_error = 'toggle refused'
+    monkeypatch.setattr(message_filter, 'last_install_error', 'OSError: filter')
+    warnings = d.get_status(session)['warnings']
+    assert len(warnings) == 2 and 'toggle refused' in warnings[0] and 'OSError: filter' in warnings[1]
+
+
+def rebuildable(app, model, *, broken, rebuilt=True):
+    feature = SimpleNamespace(Name='Base', GetTypeName2=lambda: 'Boss', GetNextFeature=lambda: None,
+                              GetFirstSubFeature=lambda: None, GetErrorCode2=lambda: (5 if broken else 0, False))
+    model.FirstFeature = lambda: feature
+    model.GetActiveSketch2 = lambda: None
+    model.IsEditingSelf = lambda: True
+    model.ForceRebuild3 = lambda top_only: rebuilt
+    model.undone = []
+    model.EditUndo2 = model.undone.append
+    app.RevisionNumber = lambda: '34.0'
+
+
+def test_rebuild_reports_broken_features_without_undoing_anything(cad):
+    from solidworks_mcp_pro.validation import validate_result
+    session, app, model = cad
+    rebuildable(app, model, broken=True)
+    session._topology_cache = {'stale': object()}
+    result = session.invoke('rebuild', {})
+    broken = [{'name': 'Base', 'native_code': 5}]
+    assert result['ok'] is True and result['rebuild_ok'] is True and result['broken_features'] == broken
+    assert model.undone == [] and session._topology_cache == {}
+    judged = validate_result(result)
+    assert judged['ok'] is False and judged['error_code'] == 'CAD_POSTCONDITION_FAILED'
+    assert judged['broken_features'] == broken
+
+
+def test_rebuild_still_needs_edit_rights(cad):
+    session, app, model = cad
+    rebuildable(app, model, broken=False)
+    set_rights(session, model, editable=False, opened=True)
+    model.ForceRebuild3 = lambda top_only: pytest.fail('must not rebuild')
+    assert session.invoke('rebuild', {})['code'] == 'DOCUMENT_NOT_AUTHORIZED'

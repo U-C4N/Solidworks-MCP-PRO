@@ -1,4 +1,4 @@
-"""Find modal SOLIDWORKS dialogs through plain Win32 window enumeration (never COM).
+"""Find SOLIDWORKS processes and their modal dialogs through plain Win32 calls (never COM).
 
 A stalled STA call is usually waiting on a message box; reporting its title tells the
 user what to click. Only window class, title, visibility and owning process are read.
@@ -31,6 +31,93 @@ def _process_image_name(pid: int, win32api, win32process) -> str | None:
                 except Exception:
                     pass
     return None
+
+
+def _process_names() -> list[tuple[int, str]]:
+    """(pid, image name) of every process from a Toolhelp snapshot.
+
+    Unlike opening each process, the snapshot also names elevated ones.
+    """
+    if os.name != "nt":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    for step in (kernel.Process32FirstW, kernel.Process32NextW):
+        step.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W))
+        step.restype = wintypes.BOOL
+    snapshot = kernel.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    names = []
+    try:
+        entry = ProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        available = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+        while available:
+            names.append((int(entry.th32ProcessID), str(entry.szExeFile)))
+            available = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel.CloseHandle(snapshot)
+    return names
+
+
+def _process_details(pid: int) -> tuple[str | None, int | None]:
+    """(image path, working set in bytes); None for what this user may not read."""
+    import ctypes
+    from ctypes import wintypes
+
+    class MemoryCounters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t) for name in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                  ctypes.POINTER(wintypes.DWORD))
+    kernel.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(MemoryCounters), wintypes.DWORD)
+    handle = kernel.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None, None
+    try:
+        size = wintypes.DWORD(32768)
+        path = ctypes.create_unicode_buffer(size.value)
+        named = kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size))
+        counters = MemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        measured = kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+        return (path.value if named else None), (int(counters.WorkingSetSize) if measured else None)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def find_solidworks_processes() -> list[dict]:
+    """Running SLDWORKS.exe as {pid, path, working_set_bytes}, by pid; [] on any error."""
+    try:
+        found = []
+        for pid in sorted(pid for pid, name in _process_names() if name.casefold() == "sldworks.exe"):
+            path, working_set = _process_details(pid)
+            found.append({"pid": pid, "path": path, "working_set_bytes": working_set})
+        return found
+    except Exception:
+        return []
 
 
 def _enumerate_dialog_windows() -> list[dict]:

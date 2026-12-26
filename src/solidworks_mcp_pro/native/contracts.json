@@ -1959,6 +1959,10 @@
       "save": {
         "default": false,
         "type": "boolean"
+      },
+      "discard_changes": {
+        "default": false,
+        "type": "boolean"
       }
     },
     "type": "object"

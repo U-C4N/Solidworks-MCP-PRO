@@ -33,7 +33,7 @@ def backend_with_session():
     calls = []
     def refuse():
         raise AssertionError("Exact-path workflows must not call _require_model")
-    session = SimpleNamespace(_ensure=lambda: ActiveApp("active-app"), _require_model=refuse,
+    session = SimpleNamespace(_reattach_if_gone=lambda: None, _ensure=lambda: ActiveApp("active-app"), _require_model=refuse,
                               _command_in_progress=lambda value: calls.append(value) or False,
                               _model=None, rights=authorized, remember=lambda model, **kwargs: None)
     backend = NativeBackend.__new__(NativeBackend)
