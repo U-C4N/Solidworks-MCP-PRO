@@ -13,6 +13,7 @@ from solidworks_mcp_pro import (animation_bridge, appearance_bridge, backend as 
                                 visualize_bridge)
 from solidworks_mcp_pro.backend import NativeBackend
 from solidworks_mcp_pro.diagnostics import RepairPlans
+from solidworks_mcp_pro.native import binding
 from solidworks_mcp_pro.native.errors import CadError
 from solidworks_mcp_pro.render_job import run_render_job
 from solidworks_mcp_pro.storage import ArtifactStore
@@ -124,6 +125,20 @@ async def test_allow_edit_adopts_exact_active_document(monkeypatch, document):
     assert (await backend.colorize(document_path=document, assignments=ASSIGNMENTS, allow_edit=True))["ok"]
     assert calls == [("colorize", {"document_path": document, "assignments": ASSIGNMENTS})]
     assert session.rights(active)["editable"] is True
+
+
+async def test_allow_edit_adopts_the_untyped_document_that_solidworks_returns(monkeypatch, document):
+    class Untyped:
+        """ActiveDoc as it comes: without its interface, GetPathName is already the text."""
+        def __init__(self, typed):
+            self._oleobj_, self.GetPathName = typed, typed.path
+    calls, active = [], Doc(document)
+    recorder(monkeypatch, color_bridge, "colorize", calls)
+    monkeypatch.setattr(binding, "module", lambda: SimpleNamespace(IModelDoc2="IModelDoc2"))
+    monkeypatch.setattr(binding, "wrap", lambda value, interface: getattr(value, "_oleobj_", value))
+    backend, session = make_backend(Untyped(active))
+    assert (await backend.colorize(document_path=document, assignments=ASSIGNMENTS, allow_edit=True))["ok"]
+    assert len(calls) == 1 and session.rights(active)["editable"] is True
 
 
 async def test_allow_edit_compares_normalized_paths(monkeypatch, tmp_path):

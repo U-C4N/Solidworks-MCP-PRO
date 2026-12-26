@@ -105,6 +105,9 @@ class Sketch:
         self.feature = Feature(model)
         self.feature.specific = self
         self.segments = []
+        self.relations = []
+        self.RelationManager = SimpleNamespace(GetRelations=lambda kind: tuple(self.relations),
+                                               DeleteRelation=self.relations.remove)
         self.ModelToSketchTransform = SimpleNamespace(offset=getattr(support, "offset", 0.))
 
     def GetSketchSegments(self):
@@ -149,6 +152,11 @@ class Manager:
         return line
 
     def CreateCornerRectangle(self, x1, y1, z1, x2, y2, z2):
+        relations = [4, 4, 5, 5]
+        if self.model.shift:  # While the user holds Shift, SOLIDWORKS draws a square and keeps its sides equal.
+            x2 = y2 = min(x2, y2)
+            relations.append(14)
+        self.model.active.relations += [SimpleNamespace(GetRelationType=lambda kind=kind: kind) for kind in relations]
         corners = [[x1, y1, z1], [x2, y1, z1], [x2, y2, z2], [x1, y2, z2]]
         return [Segment(self.model, a, b) for a, b in zip(corners, corners[1:]+corners[:1])]
 
@@ -240,6 +248,7 @@ class Model:
     def __init__(self):
         self.features, self.calls, self.selected = [], [], []
         self.active = None
+        self.shift = False
         self.depth = .01
         self.SketchManager = Manager(self)
         self.FeatureManager = FeatureManager(self)
@@ -367,6 +376,19 @@ def test_box_native_si_parameters_and_real_dimension_names(session):
     assert result["dimensions"]["height"].startswith("height@")
     assert session.model.GetActiveSketch2() is None
     assert session.prompt and session.preferences == [(10, False), (10, True)]*2
+
+
+@pytest.mark.parametrize('height', [70, 100])
+def test_a_box_drawn_while_the_user_holds_shift_keeps_independent_sides(session, height):
+    session.model.shift = True
+    add, relations = session.model.AddDimension2, []
+
+    def dimension(*position):
+        relations.append([relation.GetRelationType() for relation in session.model.active.relations])
+        return add(*position)
+    session.model.AddDimension2 = dimension
+    assert set(g.add_box(session, 100, height, 10)['dimensions']) == {'width', 'height', 'depth'}
+    assert relations == [[4, 4, 5, 5]]*2
 
 
 def test_sketch_owner_matches_tree_specific_feature_instead_of_latest_name(session):

@@ -74,7 +74,8 @@ TABLE = rows(SYSTEM, "system") + rows(DOCUMENT, "document")
 MEMBERS = {row[1]: row[2] for row in TABLE}
 NUMBERS = {member: 100 + index for index, member in enumerate(MEMBERS.values())}
 CONSTANTS = {**NUMBERS, "swAutoSaveIntervalMode": 301, "swAutoSaveIntervalMode_Changes": 1,
-             "swAutoSaveIntervalMode_Minutes": 2, "swDetailingNoOptionSpecified": 0}
+             "swAutoSaveIntervalMode_Minutes": 2, "swDetailingNoOptionSpecified": 0,
+             "swSTLDeviation": 401, "swSTLAngleTolerance": 402, "swImageQualityShadedDeviation": 403}
 
 
 def number(key):
@@ -118,7 +119,26 @@ class Extension:
     def GetUserPreferenceInteger(self, key, option):
         return self._get(key, option, 0)
 
-    SetUserPreferenceToggle = SetUserPreferenceInteger = _set
+    def GetUserPreferenceDouble(self, key, option):
+        return self._get(key, option, 0.0)
+
+    SetUserPreferenceToggle = SetUserPreferenceInteger = SetUserPreferenceDouble = _set
+
+
+def like_solidworks(store, quality, tolerances):
+    """Coarse and fine bring their own tolerances; custom comes only from writing a tolerance."""
+    write = store.write
+
+    def coupled(key, value):
+        if key == quality and value == 3:
+            store.writes.append((key, value))
+            return
+        write(key, value)
+        if key == quality:
+            store.values.update({tolerance: value / 1000 for tolerance in tolerances})
+        elif key in tolerances:
+            store.values[quality] = 3
+    store.write = coupled
 
 
 class Model:
@@ -368,13 +388,19 @@ def test_a_setting_with_a_pending_temporary_value_is_refused(cad):
 # Document scope
 
 def couple_units(model):
+    """Like SOLIDWORKS 2026: a system brings its units, a length makes it Custom, and only Custom takes a mass."""
     store = model.Extension.store
-    store.values.update({number("unit_system"): 5, number("mass_unit"): 2, number("length_decimals"): 2})
+    system, length, mass = (number(key) for key in ("unit_system", "length_unit", "mass_unit"))
+    store.values.update({system: 5, length: 0, mass: 2, number("length_decimals"): 2})
+    units = {1: (1, 2), 2: (2, 3), 3: (3, 4), 5: (0, 2)}
 
     def effect(key, value):
-        if key == number("unit_system") and value in (3, 5):
-            store.values[number("length_unit")] = {3: 3, 5: 0}[value]
-            store.values[number("mass_unit")] = {3: 4, 5: 2}[value]
+        if key == length:
+            store.values[system] = 4
+        elif key in (system, mass) and store.values[system] != 4:
+            store.values[mass] = units[store.values[system]][1]
+            if key == system:
+                store.values[length] = units[value][0]
     store.after_write = effect
     return store
 
@@ -406,25 +432,151 @@ def test_a_never_saved_document_is_named_by_its_title(cad):
     refused("DOCUMENT_MISMATCH", session, "get", scope="document", document_path="Part8")
 
 
+def units_of(store):
+    return tuple(store.values[number(key)] for key in ("unit_system", "length_unit", "mass_unit"))
+
+
 def test_the_unit_system_is_applied_before_the_other_units(cad):
     session, app, model = cad
     store = couple_units(model)
-    # mm is the length unit now, but the new unit system would change it.
-    result = s.run_settings(session, "set", scope="document", document_path=model.path, allow_edit=True,
-                            dry_run=False, values={"length_unit": "mm", "unit_system": "IPS"})
-    assert store.writes == [(number("unit_system"), 3), (number("length_unit"), 0)]
-    assert result["changes"] == [{"key": "unit_system", "from": "MMGS", "to": "IPS", "risk": "medium"}]
-    assert result["unchanged"] == ["length_unit"]
-    assert result["side_effects"] == [{"key": "mass_unit", "from": "g", "to": "lb"}]
-    undone = s.run_settings(session, "restore", backup_id=result["backup_id"], document_path=model.path, dry_run=False)
+    document = {"document_path": model.path, "dry_run": False}
+    result = s.run_settings(session, "set", scope="document", allow_edit=True, **document,
+                            values={"mass_unit": "lb", "length_unit": "cm", "unit_system": "Custom"})
+    assert store.writes == [(number("unit_system"), 4), (number("length_unit"), 1), (number("mass_unit"), 4)]
+    assert "side_effects" not in result and units_of(store) == (4, 1, 4)
+    undone = s.run_settings(session, "restore", backup_id=result["backup_id"], **document)
     assert undone["ok"] and undone["skipped"] == [] and undone["document_dirty"] is True
-    assert (store.values[number("unit_system")], store.values[number("mass_unit")]) == (5, 2)
+    assert units_of(store) == (5, 0, 2)
+
+
+def test_units_that_change_along_are_reported_and_come_back(cad):
+    session, app, model = cad
+    store = couple_units(model)
+    document = {"document_path": model.path, "dry_run": False}
+    for values, along, after in (
+            ({"unit_system": "IPS"}, [("length_unit", "mm", "in"), ("mass_unit", "g", "lb")], (3, 3, 4)),
+            ({"length_unit": "in"}, [("unit_system", "MMGS", "Custom")], (4, 3, 2))):
+        result = s.run_settings(session, "set", scope="document", allow_edit=True, values=values, **document)
+        assert result["side_effects"] == [{"key": key, "from": old, "to": new} for key, old, new in along]
+        assert units_of(store) == after
+        s.run_settings(session, "restore", backup_id=result["backup_id"], **document)
+        assert units_of(store) == (5, 0, 2)
+
+
+@pytest.mark.parametrize("values", [{"mass_unit": "kg"}, {"unit_system": "IPS", "length_unit": "mm"}])
+def test_units_that_do_not_fit_the_unit_system_name_custom(cad, values):
+    session, app, model = cad
+    store = couple_units(model)
+    failure = refused("SETTING_NOT_RETAINED", session, "set", scope="document", document_path=model.path,
+                      allow_edit=True, dry_run=False, values=values)
+    assert "unit_system=Custom" in str(failure) and failure.details["rollback"]["verified"] is True
+    assert units_of(store) == (5, 0, 2)
 
 
 # Backups
 
 def changed(session, **values):
     return s.run_settings(session, "set", values=values, dry_run=False)["backup_id"]
+
+
+def test_a_custom_stl_quality_comes_back_with_its_tolerances(cad):
+    session, app, _ = cad
+    tolerances = {401: 0.00026595744680851064, 402: 0.17453}
+    app.store.values.update({number("stl_quality"): 3, **tolerances})
+    like_solidworks(app.store, number("stl_quality"), tolerances)
+    done = s.run_settings(session, "set", values={"stl_quality": "coarse"}, dry_run=False)
+    assert done["changes"][0]["from"] == "custom" and app.store.values[401] == 0.001
+    s.run_settings(session, "restore", backup_id=done["backup_id"], dry_run=False)
+    assert app.store.values == {number("stl_quality"): 3, **tolerances}
+    # Asking for what is already there changes nothing.
+    assert s.run_settings(session, "set", values={"stl_quality": "custom"}, dry_run=False)["changes"] == []
+
+
+def test_a_custom_shaded_quality_comes_back_with_its_deviation(cad):
+    session, app, model = cad
+    store = model.Extension.store
+    store.values.update({number("shaded_quality"): 3, 403: 3.186887195995491e-05})
+    like_solidworks(store, number("shaded_quality"), {403})
+    options = {"scope": "document", "document_path": str(model.GetPathName()), "allow_edit": True, "dry_run": False}
+    done = s.run_settings(session, "set", values={"shaded_quality": "fine"}, **options)
+    assert store.values[number("shaded_quality")] == 2
+    s.run_settings(session, "restore", backup_id=done["backup_id"], document_path=options["document_path"],
+                   allow_edit=True, dry_run=False)
+    assert store.values == {number("shaded_quality"): 3, 403: 3.186887195995491e-05}
+
+
+def test_a_custom_shaded_quality_comes_back_to_a_model_of_another_size(cad):
+    session, app, model = cad
+    store = model.Extension.store
+    like_solidworks(store, number("shaded_quality"), {403})
+    write, size = store.write, 0.05099019513592785
+    # SOLIDWORKS rounds the deviation to steps of the model's size.
+    store.write = lambda key, value: write(key, size / (size / value // 20 * 20) if key == 403 else value)
+    store.write(403, 5e-05)
+    assert store.values == {number("shaded_quality"): 3, 403: 5.099019513592785e-05}
+    options = {"scope": "document", "document_path": str(model.GetPathName()), "allow_edit": True, "dry_run": False}
+    done = s.run_settings(session, "set", values={"shaded_quality": "coarse"}, **options)
+    size = 0.0707106781186548
+    assert s.run_settings(session, "restore", backup_id=done["backup_id"], document_path=options["document_path"],
+                          allow_edit=True, dry_run=False)["verified"] is True
+    assert store.values == {number("shaded_quality"): 3, 403: pytest.approx(5.12396e-05, rel=1e-5)}
+
+
+def test_restore_tells_two_custom_qualities_apart(cad):
+    session, app, model = cad
+    store = model.Extension.store
+    like_solidworks(store, number("shaded_quality"), {403})
+    options = {"document_path": str(model.GetPathName()), "allow_edit": True, "dry_run": False}
+    store.write(403, 5e-05)
+    done = s.run_settings(session, "set", scope="document", values={"shaded_quality": "fine"}, **options)
+    store.write(403, 4e-05)  # The user has chosen another custom quality since.
+    kept = s.run_settings(session, "restore", backup_id=done["backup_id"], **options)
+    assert kept["skipped"] == [{"key": "shaded_quality", "reason": "changed since"}] and store.values[403] == 4e-05
+    forced = s.run_settings(session, "restore", backup_id=done["backup_id"], force=True, **options)
+    assert [row["key"] for row in forced["changes"]] == ["shaded_quality"] and store.values[403] == 5e-05
+    # A model of another size may allow no closer value than the present one; then there is nothing to undo.
+    write, count = store.write, len(files())
+    store.write = lambda key, value: write(key, 4.5e-05 if key == 403 else value)
+    store.write(403, 4.5e-05)
+    again = s.run_settings(session, "restore", backup_id=done["backup_id"], force=True, **options)
+    assert again["verified"] is True and "backup_id" not in again and len(files()) == count
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_custom_quality_without_tolerances_says_what_to_choose(cad, dry_run):
+    session, app, _ = cad
+    failure = refused("INVALID_ARGUMENT", session, "set", values={"stl_quality": "custom", "undo_steps": 50},
+                      dry_run=dry_run)
+    assert "coarse or fine" in str(failure) and failure.details["mutation_started"] is False
+    assert app.store.writes == [] and files() == []
+
+
+def test_a_backup_of_0_9_0_without_tolerances_restores_the_other_settings(cad):
+    session, app, _ = cad
+    app.store.values.update({number("stl_quality"): 2, number("undo_steps"): 100})
+    done = s.run_settings(session, "set", values={"stl_quality": "coarse", "undo_steps": 50}, dry_run=False)
+    path = s.backup_folder() / f"{done['backup_id']}.json"
+    backup = json.loads(path.read_text(encoding="utf-8"))
+    backup["before"]["stl_quality"] = 3
+    path.write_text(json.dumps(backup), encoding="utf-8")
+    undone = s.run_settings(session, "restore", backup_id=done["backup_id"], dry_run=False)
+    assert undone["skipped"] == [{"key": "stl_quality", "reason": "tolerances unknown"}]
+    assert app.store.values == {number("stl_quality"): 1, number("undo_steps"): 100}
+
+
+def test_the_number_of_copies_does_not_switch_backups_on(cad):
+    session, app, _ = cad
+    app.store.values.update({number("backup"): False, number("backup_copies"): 1})
+    # SOLIDWORKS switches backups on when their number is written.
+    app.store.after_write = lambda key, value: (
+        app.store.values.update({number("backup"): True}) if key == number("backup_copies") else None)
+    done = s.run_settings(session, "set", values={"backup_copies": 3}, dry_run=False)
+    assert app.store.values == {number("backup"): False, number("backup_copies"): 3}
+    assert "side_effects" not in done
+    s.run_settings(session, "set", values={"backup": True, "backup_copies": 5}, dry_run=False)
+    assert app.store.values == {number("backup"): True, number("backup_copies"): 5}
+    s.run_settings(session, "set", values={"backup": False, "backup_copies": 2}, dry_run=False)
+    assert app.store.values == {number("backup"): False, number("backup_copies"): 2}
 
 
 def test_restore_previews_applies_and_backs_up_itself(cad):

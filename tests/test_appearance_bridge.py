@@ -127,6 +127,19 @@ def test_entire_batch_validated_before_native_mutation(setup, change):
     assert app.ActiveDoc.Extension.created == []
 
 
+def test_the_generic_color_file_takes_no_color(setup, tmp_path):
+    # SOLIDWORKS 2026 shows the component's own color with it and drops the requested one.
+    app, path, assignments = setup
+    generic = tmp_path / "Color.p2m"
+    generic.write_bytes(b"generic color")
+    assignments[0]["material_path"] = str(generic)
+    with pytest.raises(bridge.AppearanceError, match="pro_colorize"):
+        bridge.apply(app, path, assignments)
+    assert app.ActiveDoc.Extension.created == []
+    del assignments[0]["color_rgb"]
+    assert bridge.apply(app, path, assignments)["ok"]
+
+
 def test_duplicate_assignments_and_ambiguous_native_names_refused(setup):
     app, path, assignments = setup
     with pytest.raises(bridge.AppearanceError, match="unique"):

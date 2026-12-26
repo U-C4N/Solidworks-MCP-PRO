@@ -12,6 +12,7 @@ import os
 import re
 import stat
 from pathlib import Path
+from tempfile import gettempdir
 from typing import Any
 
 from ._bridge_common import BridgeError, same_file as _same_file, typed as _typed
@@ -363,7 +364,8 @@ def clone(
         if not isinstance(raw, str) or not raw or "\x00" in raw:
             raise AnimationError("PACK_AND_GO_PREFLIGHT_FAILED", "Pack and Go returned a null or invalid source path.")
         source = Path(raw)
-        if (not source.is_absolute() or str(source).startswith(("\\\\", "//"))
+        # SOLIDWORKS names a virtual part "part^assembly".
+        if (not source.is_absolute() or str(source).startswith(("\\\\", "//")) or "^" in source.name
                 or source.is_symlink() or not source.is_file() or not source.stat().st_size):
             raise AnimationError("PACK_AND_GO_SOURCE_UNAVAILABLE", f"Missing, virtual, remote, empty or linked source: {raw!r}.")
         source_key = os.path.normcase(str(source.resolve()))
@@ -379,6 +381,18 @@ def clone(
     assembly_indices = [index for index, source in enumerate(sources) if _same_file(source, source_path)]
     if len(assembly_indices) != 1:
         raise AnimationError("PACK_AND_GO_PREFLIGHT_FAILED", "Source assembly is not uniquely included in the package.")
+    # SOLIDWORKS takes a part in the temporary folder for a virtual one. It lists
+    # few of them, and the copy would keep using the original. A saved path can be
+    # older than the last move of the files, so what is missing is found by name.
+    packed = {source.name.casefold() for source in sources}
+    needed = sw_app.GetDocumentDependencies2(str(source_path), True, False, False) or ()
+    unusable = {name for name in (Path(str(path)).name for path in needed[1::2]) if name.casefold() not in packed}
+    unusable |= {source.name for index, source in enumerate(sources)
+                 if index != assembly_indices[0] and _inside_file(source, Path(gettempdir()))}
+    if unusable:
+        raise AnimationError("PACK_AND_GO_SOURCE_UNAVAILABLE",
+                             f"SOLIDWORKS does not pack {', '.join(sorted(unusable))}. It skips parts in the temporary "
+                             "folder; save them in another folder first.")
     if not _pack_call("SetSaveToName", package.SetSaveToName, True, str(target)):
         raise AnimationError("PACK_AND_GO_PREFLIGHT_FAILED", "SetSaveToName returned false.")
     if os.path.normcase(os.path.abspath(_pack_call("GetSaveToName", package.GetSaveToName))) != os.path.normcase(str(target)):

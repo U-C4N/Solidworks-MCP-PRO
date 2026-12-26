@@ -166,6 +166,16 @@ def new_assembly(session):
     return _new(session, 2)
 
 
+def _activate(app, model):
+    """Make an open document the active one and read that back."""
+    returned = app.ActivateDoc3(str(model.GetTitle()), False, 1, 0)
+    active = binding.wrap(returned[0] if isinstance(returned, (tuple, list)) else returned, "IModelDoc2")
+    if (active is None or not same_object(active, model)
+            or not same_object(binding.wrap(app.ActiveDoc, "IModelDoc2"), active)):
+        raise CadError("DOCUMENT_ACTIVATION_FAILED", "Native activation did not select the exact requested document.")
+    return active
+
+
 def activate_document(session, title, allow_edit=False):
     if not isinstance(title, str) or not title or type(allow_edit) is not bool:
         raise CadError("INVALID_ARGUMENT", "Use an exact document title and boolean allow_edit.")
@@ -173,10 +183,7 @@ def activate_document(session, title, allow_edit=False):
     candidates = [model for model in session._open_documents() if str(model.GetTitle()) == title]
     if len(candidates) != 1:
         raise CadError("DOCUMENT_NOT_UNIQUE", f"Found {len(candidates)} open documents with that exact title.")
-    returned = app.ActivateDoc3(title, False, 1, 0)
-    model = binding.wrap(returned[0] if isinstance(returned, (tuple, list)) else returned, "IModelDoc2")
-    if model is None or not same_object(model, candidates[0]) or not same_object(binding.wrap(app.ActiveDoc, "IModelDoc2"), model):
-        raise CadError("DOCUMENT_ACTIVATION_FAILED", "Native activation did not select the exact requested document.")
+    model = _activate(app, candidates[0])
     session._model = model
     session.remember(model, editable=allow_edit)
     session._topology_cache = {}
@@ -190,7 +197,8 @@ def _open(session, path, kind, allow_large, allow_edit):
     if target.stat().st_size > 30 * 1024 * 1024 and not allow_large:
         raise CadError("LARGE_FILE_OPT_IN_REQUIRED", "Files over 30 MiB require allow_large=true.")
     app = session._ensure()
-    previous = session._open_documents()
+    # A part that only an assembly holds has no window; opening it gives it one that this session may close.
+    previous = [document for document in session._open_documents() if document.Visible]
     native = target.suffix.lower() in {".sldprt", ".sldasm"}
     if native:
         if target.suffix.lower() != {1: ".sldprt", 2: ".sldasm"}[kind]:
@@ -212,6 +220,9 @@ def _open(session, path, kind, allow_large, allow_edit):
         raise CadError("DOCUMENT_TYPE_MISMATCH", "The opened/imported document has the wrong native type.")
     if native and Path(model.GetPathName()).resolve() != target:
         raise CadError("DOCUMENT_PATH_MISMATCH", "Native open returned a different document.")
+    if not same_object(binding.wrap(app.ActiveDoc, "IModelDoc2"), model):
+        # SOLIDWORKS returns a document that is already loaded but leaves the other one active.
+        _activate(app, model)
     session._model = model
     session.remember(model, editable=allow_edit or not native, opened=newly_opened,
                      created=newly_opened and not native)
@@ -309,19 +320,28 @@ def close_part(session, save=False, discard_changes=False):
         existing = str(model.GetPathName())
         if not existing:
             raise CadError("SAVE_PATH_REQUIRED", "Use save_part/save_assembly with an explicit new path first.")
-        _save_native(model, Path(existing).resolve())
     dirty = not save and bool(model.GetSaveFlag())
-    if dirty and not discard_changes and not rights["created"]:
-        raise CadError("UNSAVED_CHANGES_PRESENT",
-                       f"{str(model.GetTitle())!r} has unsaved changes that may be the user's; "
-                       "close it with save=true or discard_changes=true.", mutation_started=False)
+    own, unsaved = dirty and not rights["created"], session.unsaved_parts(model)
+    if (own or unsaved) and not discard_changes:
+        # Everything at once: discard_changes=true drops the changes of all of them.
+        problems = [f"{str(model.GetTitle())!r} has unsaved changes that may be the user's; "
+                    "close it with save=true or discard_changes=true."] if own else []
+        if unsaved:
+            has, it = ("has", "it") if len(unsaved) == 1 else ("have", "them")
+            problems.append(f"{', '.join(unsaved)} would close with this document and {has} unsaved changes that may "
+                            f"be the user's; save {it} first or close with discard_changes=true.")
+        raise CadError("UNSAVED_CHANGES_PRESENT", " ".join(problems), mutation_started=False,
+                       **({"documents": unsaved} if unsaved else {}))
+    if save:
+        _save_native(model, Path(existing).resolve())
     closed = session.close_document(model, allow_referenced_hidden=True)
     session._model = None
     session._topology_cache = {}
-    # An assembly that still uses the document keeps its data, unsaved changes included.
+    # An assembly or drawing that still uses the document keeps its data, unsaved changes included.
     retained = closed["model_data_retained"]
-    return {"ok": True, **closed, "saved": save, "still_referenced": retained,
-            "discarded_unsaved_changes": dirty and not retained}
+    result = {"ok": True, **closed, "saved": save, "still_referenced": retained,
+              "discarded_unsaved_changes": dirty and not retained or bool(unsaved)}
+    return {**result, "discarded_documents": unsaved} if unsaved else result
 
 
 def property_manager(model, configuration=""):

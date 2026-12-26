@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.9.1 — 2026-12-27
+
+Live SOLIDWORKS acceptance: 0.9.1 is the first version since 0.7.0 that ran in a real
+session. The run and a review of its results led to every fix below. What was checked, and
+what was not, is in [docs/validation-v0.9.1.md](docs/validation-v0.9.1.md).
+
+All 136 tools of 0.9.0 keep their names, inputs and defaults.
+
+### Fixes: wrong results
+
+- `add_box` works while you hold Shift. SOLIDWORKS reads the keyboard when it draws a
+  rectangle: with Shift down, even while you type in another program, it draws a square
+  with equal sides. The call failed with `DIMENSION_READBACK_FAILED`.
+- `add_thread` cuts the size you ask for. SOLIDWORKS takes any text as a size: for `M6x1`,
+  which its list spells `M6x1.0`, it cut an M1.2x0.25 thread and the tool reported success.
+  The size is now looked up by its numbers and read back from the finished thread. A size
+  the installed profile lacks is `INVALID_THREAD_SIZE` with the closest ones.
+- `pro_settings` no longer loses a custom STL quality or a custom shaded quality. Choosing
+  `coarse` or `fine` overwrote your own tolerances, and `restore` failed. They are now part
+  of the backup and come back with it. A backup that 0.9.0 made without them restores the
+  other settings and names the quality in `skipped`.
+- `pro_settings` no longer switches backups on when it sets the number of backup copies.
+- `pro_settings` reports and restores the unit system when you change only a unit of a
+  document. SOLIDWORKS then makes the unit system `Custom`; the answer kept silent about it,
+  and `restore` left it that way. A unit that the unit system refuses, such as `mass_unit`,
+  now names `unit_system=Custom` as the way to set it.
+
+### Fixes: assemblies and documents
+
+- Closing an assembly releases its parts. They stayed loaded without a window, their files
+  stayed locked, and closing the assembly a second time failed with
+  `DOCUMENT_VISIBILITY_RESTORATION_FAILED`. The same goes for a drawing and its models.
+  Closing is also faster.
+- A part that another open assembly has suppressed or lightweight no longer counts as used
+  by it. SOLIDWORKS closed such a part, and its unsaved changes were gone.
+- `open_part` and `open_assembly` make a document that is already loaded the active one.
+  They reported success, and the next call failed with `ACTIVE_DOCUMENT_CHANGED`.
+- `close_part` closes the window of a part that was opened while an assembly held it, and
+  of a part or an assembly that an open drawing shows.
+
+### Fixes: inputs that were refused
+
+- `allow_edit=true` works in the PRO tools. For colors, repairs, assembly configurations,
+  visibility, poses, sheet bending, appearances, scenes and named cameras it was refused
+  with `DOCUMENT_MISMATCH`, even with the right `document_path`, since 0.8.0. These tools
+  only worked without it, on documents that the server had created or opened for editing.
+- `add_swept_pipe` and `add_swept_profile` accept a path of `[x, y, z]` points, as their
+  descriptions say, so a pipe can run in three directions.
+- `add_extruded_profile_on_face` and `cut_profile_on_face` accept `[x, y]` points in the
+  sketch of the face, and `add_extruded_profile` accepts `[x, y, z]` points on its plane.
+
+### Behaviour changes
+
+- `close_part` on an assembly or drawing refuses to throw away unsaved changes in a part
+  that would close with it (`UNSAVED_CHANGES_PRESENT`, with the names in `documents`). With
+  `discard_changes=true`, `discarded_documents` names those parts.
+- `pro_assembly_clone` names the parts it cannot copy before it writes anything
+  (`PACK_AND_GO_SOURCE_UNAVAILABLE`). SOLIDWORKS packs no virtual parts and no parts in the
+  temporary folder; the tool left an incomplete copy and an unclear error.
+- `pro_visualize_appearances` refuses `color_rgb` together with the stock file `color.p2m`,
+  which always shows the color of the component. `pro_colorize` sets that color.
+- `pro_settings` refuses `stl_quality=custom` and `shaded_quality=custom` with the advice to
+  choose `coarse` or `fine`, already in the preview, unless the value is custom already.
+
 ## 0.9.0 — 2026-12-26
 
 No live SOLIDWORKS acceptance run: 0.9.0 is verified by offline unit tests and fakes

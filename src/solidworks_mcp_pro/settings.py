@@ -10,7 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from difflib import get_close_matches
+from functools import partial
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -46,15 +48,37 @@ class Setting:
     limits: tuple[float, float] | None = None
     # A file suffix, "folder" or "folders" (joined with ;).
     path: str | None = None
+    # The preferences that make up its custom value, which is then the list [custom, *tolerances]:
+    # coarse and fine overwrite them, and SOLIDWORKS takes custom only through them.
+    tolerances: tuple[str, ...] = ()
 
     def label(self, value):
         """The label of a native value; a number without one stays a number."""
+        value = value[0] if isinstance(value, list) else value
         return next((label for label, number in (self.labels or {}).items() if number == value), value)
 
-    def same(self, left, right) -> bool:
+    def same(self, left, right, *, rounded=False) -> bool:
+        """Whether two native values are equal; rounded also accepts what SOLIDWORKS makes of a written one."""
         if self.path is not None and isinstance(left, str) and isinstance(right, str):
             return _paths(left) == _paths(right)
+        if isinstance(left, list) and isinstance(right, list):
+            # It rounds the tolerance of a document to steps that depend on the size of the model.
+            same = (partial(math.isclose, rel_tol=.5) if rounded and self.scope == "document"
+                    else partial(preference_guard.same, "double"))
+            return left[0] == right[0] and all(map(same, left[1:], right[1:]))
+        left, right = (value[0] if isinstance(value, list) else value for value in (left, right))
         return preference_guard.same(self.kind, left, right)
+
+    def valid(self, value) -> bool:
+        """Whether a backup can hold this native value."""
+        if isinstance(value, list):
+            return (len(value) == len(self.tolerances) + 1 > 1 and value[0] == self.labels["custom"]
+                    and all(preference_guard.valid("double", tolerance) for tolerance in value[1:]))
+        return preference_guard.valid(self.kind, value)
+
+    def writable(self, value) -> bool:
+        """SOLIDWORKS takes a custom quality only together with its tolerances."""
+        return not self.tolerances or value != self.labels["custom"]
 
     def row(self) -> dict:
         row = {"key": self.key, "scope": self.scope, "type": self.kind, "risk": self.risk}
@@ -113,7 +137,8 @@ CATALOGUE = {item.key: item for item in (
     Setting("anti_aliasing", "swSystemOptionDisplayAntiAliasing", "integer", "low",
             labels=_labels("none", "edges", "full_scene")),
     Setting("english_feature_names", "swUseEnglishLanguageFeatureNames", "toggle", "medium"),
-    Setting("stl_quality", "swSTLQuality", "integer", "low", labels=_QUALITY),
+    Setting("stl_quality", "swSTLQuality", "integer", "low", labels=_QUALITY,
+            tolerances=("swSTLDeviation", "swSTLAngleTolerance")),
     Setting("unit_system", "swUnitSystem", "integer", "medium", "document",
             _labels("CGS", "MKS", "IPS", "Custom", "MMGS")),
     Setting("length_unit", "swUnitsLinear", "integer", "medium", "document",
@@ -125,13 +150,19 @@ CATALOGUE = {item.key: item for item in (
     Setting("mass_unit", "swUnitsMassPropMass", "integer", "medium", "document", _labels("mg", "g", "kg", "lb")),
     Setting("drafting_standard", "swDetailingDimensionStandard", "integer", "medium", "document",
             _labels("ANSI", "ISO", "DIN", "JIS", "BS", "GOST", "GB")),
-    Setting("shaded_quality", "swImageQualityShaded", "integer", "low", "document", _QUALITY),
+    Setting("shaded_quality", "swImageQualityShaded", "integer", "low", "document", _QUALITY,
+            tolerances=("swImageQualityShadedDeviation",)),
     Setting("show_planes", "swDisplayPlanes", "toggle", "low", "document"),
     Setting("show_axes", "swDisplayAxes", "toggle", "low", "document"),
     Setting("show_origins", "swDisplayOrigins", "toggle", "low", "document"),
 )}
-# Writing unit_system can change every one of these.
+# Writing one of these can change others: a unit system brings its units, and a chosen length unit makes it Custom.
 UNIT_KEYS = ("unit_system", "length_unit", "length_decimals", "angle_unit", "angle_decimals", "mass_unit")
+# Writing the first setting also switches the second one on, which nobody asked for.
+SWITCHED_BY = {"backup_copies": "backup"}
+# Catalogue order, in which unit_system comes before the units it changes; what a setting switches on follows it.
+_ORDER = {key: float(index) for index, key in enumerate(CATALOGUE)}
+_ORDER.update({switched: _ORDER[key] + 0.5 for key, switched in SWITCHED_BY.items()})
 
 
 def _invalid(message: str, **details) -> CadError:
@@ -208,33 +239,47 @@ class _Target:
                 self.numbers[key] = None
         return self.numbers[key]
 
-    def read(self, key: str):
-        kind, number = CATALOGUE[key].kind, self.number(key)
+    def _get(self, kind: str, number: int):
         if self.scope == "system":
             return preference_guard.read(self.app, kind, number)
         value = getattr(self.extension, "GetUserPreference" + _DOCUMENT_SUFFIXES[kind])(number, self.option)
         return bool(value) if kind == "toggle" else value
 
+    def _put(self, kind: str, number: int, value):
+        if self.scope == "system":
+            return preference_guard.write(self.app, kind, number, value)
+        return getattr(self.extension, "SetUserPreference" + _DOCUMENT_SUFFIXES[kind])(number, self.option, value)
+
+    def read(self, key: str):
+        item = CATALOGUE[key]
+        value = self._get(item.kind, self.number(key))
+        if item.tolerances and value == item.labels["custom"]:
+            return [value, *(self._get("double", binding.constant(member)) for member in item.tolerances)]
+        return value
+
     def write(self, key: str, value) -> None:
         """Write and read back; anything but the value itself is SETTING_NOT_RETAINED."""
         item, number = CATALOGUE[key], self.number(key)
         try:
-            if self.scope == "system":
-                accepted = preference_guard.write(self.app, item.kind, number, value)
+            if isinstance(value, list):
+                for member, tolerance in zip(item.tolerances, value[1:]):
+                    self._put("double", binding.constant(member), tolerance)
+                accepted = self._put(item.kind, number, value[0])
             else:
-                accepted = getattr(self.extension, "SetUserPreference" + _DOCUMENT_SUFFIXES[item.kind])(
-                    number, self.option, value)
+                accepted = self._put(item.kind, number, value)
             actual = self.read(key)
         except Exception as exc:
             raise CadError("SETTING_NOT_RETAINED", f"SOLIDWORKS failed to set {key}: {str(exc)[:300]}", key=key) from exc
         # A toggle setter reports nothing useful, so only its readback counts.
-        if accepted is False and item.kind != "toggle" or not item.same(actual, value):
+        if accepted is False and item.kind != "toggle" or not item.same(actual, value, rounded=True):
             raise _not_retained(item, value, actual)
 
 
 def _not_retained(item: Setting, value, actual) -> CadError:
+    advice = " A unit system has units of its own; pass unit_system=Custom to choose them."
     return CadError("SETTING_NOT_RETAINED",
-                    f"SOLIDWORKS did not keep {item.key}: wanted {item.label(value)!r}, it is {item.label(actual)!r}.",
+                    f"SOLIDWORKS did not keep {item.key}: wanted {item.label(value)!r}, it is {item.label(actual)!r}."
+                    + (advice if item.key in UNIT_KEYS else ""),
                     key=item.key, wanted=item.label(value), actual=item.label(actual))
 
 
@@ -288,8 +333,8 @@ def _refuse_pending(target: _Target, keys) -> None:
 
 
 def _ordered(keys) -> list[str]:
-    """Catalogue order, in which unit_system comes before the units it changes."""
-    return [key for key in CATALOGUE if key in keys]
+    """The keys in the order in which they have to be written."""
+    return sorted(keys, key=_ORDER.__getitem__)
 
 
 # Backups
@@ -323,7 +368,7 @@ def _load_backup(path: Path) -> dict:
         usable = (data["id"] == path.stem and data["scope"] in ("system", "document") and type(data["time"]) is str
                   and before and set(before) == set(after)
                   and all(CATALOGUE[key].scope == data["scope"]
-                          and preference_guard.valid(CATALOGUE[key].kind, values[key])
+                          and CATALOGUE[key].valid(values[key])
                           for values in (before, after) for key in values)
                   and (data["scope"] == "system" or type(data["document_path"]) is str and data["document_path"]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -401,7 +446,7 @@ def _put_back(target: _Target, before: dict) -> bool:
                 target.write(key, before[key])
         except Exception:
             continue  # The others are still restored; the check below finds this one.
-    return all(CATALOGUE[key].same(target.read(key), value) for key, value in before.items())
+    return all(CATALOGUE[key].same(target.read(key), value, rounded=True) for key, value in before.items())
 
 
 def _apply(target: _Target, wanted: dict, watched: dict) -> dict:
@@ -432,7 +477,7 @@ def _apply(target: _Target, wanted: dict, watched: dict) -> dict:
         after = {key: target.read(key) for key in watched}
         for key in _ordered(wanted):
             # A later write can have changed an earlier one.
-            if not CATALOGUE[key].same(after[key], wanted[key]):
+            if not CATALOGUE[key].same(after[key], wanted[key], rounded=True):
                 raise _not_retained(CATALOGUE[key], wanted[key], after[key])
     except Exception as exc:
         failure = reverted(exc, lambda: _put_back(target, watched))
@@ -442,6 +487,9 @@ def _apply(target: _Target, wanted: dict, watched: dict) -> dict:
             failure.details["backup_id"] = backup_id
         raise failure from exc
     moved = [key for key in watched if not CATALOGUE[key].same(watched[key], after[key])]
+    if not moved:  # SOLIDWORKS rounded the new tolerance to the present one, so there is nothing to undo.
+        path.unlink(missing_ok=True)
+        return {"verified": True}
     result = {"backup_id": backup_id, "verified": True}
     side_effects = [_change(key, watched[key], after[key]) for key in _ordered(moved) if key not in wanted]
     if side_effects:
@@ -458,10 +506,10 @@ def _apply(target: _Target, wanted: dict, watched: dict) -> dict:
 
 
 def _watched(target: _Target, keys, current: dict) -> dict:
-    """Values before a change: the keys themselves and what unit_system changes with them."""
-    if "unit_system" not in keys:
-        return dict(current)
-    return {**{key: target.read(key) for key in UNIT_KEYS if target.number(key) is not None}, **current}
+    """Values before a change: the keys themselves and what changes with them."""
+    along = [*(UNIT_KEYS if set(UNIT_KEYS) & set(keys) else ()),
+             *(SWITCHED_BY[key] for key in keys if key in SWITCHED_BY)]
+    return {**{key: target.read(key) for key in along if target.number(key) is not None}, **current}
 
 
 def _finish(session, target: _Target, wanted: dict, current: dict, result: dict, *, dry_run: bool, allow_edit: bool,
@@ -480,7 +528,9 @@ def _finish(session, target: _Target, wanted: dict, current: dict, result: dict,
         if target.scope == "document":
             _authorize(session, target.model, allow_edit)
         if changing:
-            result.update(_apply(target, {**(keep or {}), **wanted}, _watched(target, changing, current)))
+            watched = _watched(target, changing, current)
+            switched = {key: watched[key] for key in SWITCHED_BY.values() if key in watched}
+            result.update(_apply(target, {**switched, **(keep or {}), **wanted}, watched))
     if target.scope == "document":
         result["document_dirty"] = bool(target.model.GetSaveFlag())
     return result
@@ -498,6 +548,9 @@ def _set(session, scope: str, values, document_path, *, dry_run: bool, allow_edi
         raise CadError("SETTING_UNSUPPORTED", "This SOLIDWORKS version does not have: " + ", ".join(unsupported),
                        keys=unsupported, mutation_started=False)
     current = {key: target.read(key) for key in keys}
+    for key in keys:
+        if not CATALOGUE[key].writable(wanted[key]) and not CATALOGUE[key].same(current[key], wanted[key]):
+            raise _invalid(f"SOLIDWORKS takes {key}=custom only with tolerances; choose coarse or fine.", key=key)
     return _finish(session, target, wanted, current, {}, dry_run=dry_run, allow_edit=allow_edit)
 
 
@@ -521,7 +574,11 @@ def _restore(session, scope: str | None, backup_id, document_path, *, dry_run: b
             continue
         current[key] = target.read(key)
         same = CATALOGUE[key].same
-        if force or same(current[key], backup["after"][key]) or same(current[key], before[key]):
+        if same(current[key], before[key]):
+            wanted[key] = before[key]
+        elif not CATALOGUE[key].writable(before[key]):  # A backup of 0.9.0 holds no tolerances.
+            skipped.append({"key": key, "reason": "tolerances unknown"})
+        elif force or same(current[key], backup["after"][key], rounded=True):
             wanted[key] = before[key]
         else:
             skipped.append({"key": key, "reason": "changed since"})

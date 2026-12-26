@@ -4,7 +4,7 @@ SolidWorks MCP PRO is a local stdio MCP server. It runs with the rights of the u
 
 ## Supported versions
 
-Security fixes go into the latest release (currently 0.9.0). Older versions are not patched.
+Security fixes go into the latest release (currently 0.9.1). Older versions are not patched.
 
 ## Authorization model
 

@@ -1,4 +1,4 @@
-> **Note:** 0.9.0 and 0.8.0 are unit-tested only; no live SOLIDWORKS acceptance run was made for them. The live cases of 0.9.0 are in `scripts/validate_live_090.py`. The latest live evidence is [docs/validation-v0.7.0.md](validation-v0.7.0.md). The record below is the historical v0.1.0 acceptance.
+> **Note:** The latest live evidence is [docs/validation-v0.9.1.md](validation-v0.9.1.md), and for rendering [docs/validation-v0.7.0.md](validation-v0.7.0.md). 0.9.0 and 0.8.0 were never run live. The record below is the historical v0.1.0 acceptance.
 
 # Historical validation — v0.1.0, 3 November 2026
 

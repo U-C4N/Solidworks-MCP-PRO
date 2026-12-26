@@ -6,7 +6,7 @@
 
 **An independent CAD automation engine. Verified geometry. Native product renders.**
 
-[![Version](https://img.shields.io/badge/version-v0.9.0-14b8a6)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.9.1-14b8a6)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/native_CAD-Windows-0078D4)](#requirements)
 [![Engine](https://img.shields.io/badge/CAD_tools-94_independent-22c55e)](docs/native-engine.md)
@@ -22,17 +22,18 @@ A local **Model Context Protocol (MCP) server** that connects an AI assistant to
 
 **94 independently implemented CAD tools.** The native binding, STA worker, document policy, geometry operations and transaction guard live in this repository. SOLIDWORKS supplies the licensed CAD application and geometry kernel. [Engine architecture and tool catalogue](docs/native-engine.md).
 
-### What's new in 0.9.0
+### What's new in 0.9
 
+- **Tested live:** 0.9.1 ran on SOLIDWORKS 2026 and fixes the mistakes that run showed, such as wrong thread sizes and assemblies that kept their parts loaded. [What was checked](docs/validation-v0.9.1.md).
 - **Live design:** the assistant reads the open model and your selection (`pro_context`), builds a part in one call (`pro_build`), changes dimensions (`pro_edit`) and takes its own edits back (`pro_undo`).
 - **Doctor:** `pro_doctor` and `--doctor` list what is wrong with the installation, each problem with its fix.
 - **Settings:** `pro_settings` reads, previews, changes and restores 42 SOLIDWORKS settings, such as templates, units and AutoRecover.
 - **Safer documents:** `close_part` refuses to drop your unsaved changes, and saving a protected document to a new path writes a copy.
-- **Fewer tokens:** the new `live` profile lists 11 tools in about 8,000 characters; the 123 tools of 0.8.0 shrank from 136,297 to 118,078.
+- **Fewer tokens:** the new `live` profile lists 11 tools in about 8,000 characters; the 123 tools of 0.8.0 shrank from 136,297 to 118,849.
 - **Six new CAD tools:** custom properties, configurations, renaming, revolved cuts, measuring and a bill of materials. One call can cut up to 64 equal holes.
 - **Corrected geometry:** swept profiles, chamfers from a face, internal threads and holes on split faces.
 
-Every tool of 0.8.0 keeps its name, inputs and defaults; the [changelog](CHANGELOG.md) lists the behaviour changes. 0.9.0 is verified by offline unit tests only; it has had no live SOLIDWORKS acceptance run. The live evidence below is from v0.7.0.
+Every tool of 0.8.0 keeps its name, inputs and defaults; the [changelog](CHANGELOG.md) lists the behaviour changes.
 
 | All tools | Parameter studies | Product shot packs |
 |:---:|:---:|:---:|
@@ -261,7 +262,7 @@ Concise responses retain counts, failures, cleanup and report links. Full eviden
 
 ## Verification
 
-**0.9.0 is checked by offline unit tests with fakes and by Ruff.** It has had no live SOLIDWORKS acceptance run. The GitHub matrix covers Windows/Linux with Python 3.11–3.13, plus a Windows wheel build that runs `twine check` and the installed `--selftest --offline`; Windows COM contracts are skipped on Linux.
+**0.9.1 is checked by offline unit tests with fakes, by Ruff and by a live run on SOLIDWORKS 2026 SP4.1.** The live run covers all 94 CAD tools and 29 of the 42 PRO tools; the other 13 manage this server or need SOLIDWORKS Visualize. [What was and was not checked](docs/validation-v0.9.1.md). The GitHub matrix covers Windows/Linux with Python 3.11–3.13, plus a Windows wheel build that runs `twine check` and the installed `--selftest --offline`; Windows COM contracts are skipped on Linux.
 
 **v0.7.0 live evidence:** all 88 CAD tools of that version had passing native fixtures, combining the full catalogue run and a disclosed focused UI-restoration retest, with the independent engine tested with the external CAD MCP package uninstalled. [Exact coverage and evidence](docs/validation-v0.7.0.md).
 
@@ -273,7 +274,7 @@ Real v0.7.0 acceptance on **SOLIDWORKS 2026 SP4.1** checked analytic plate volum
 .\.venv\Scripts\python.exe scripts\smoke_stdio.py
 ```
 
-The live cases of 0.9.0 need an open SOLIDWORKS. They work only on documents they create, restore the settings they change and write a JSON receipt:
+The live cases need an open SOLIDWORKS. They work only on documents they create, restore the settings they change and write a JSON receipt. SOLIDWORKS adds their files to its recent documents, which pushes your own entries out of that list:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\validate_live_090.py --list

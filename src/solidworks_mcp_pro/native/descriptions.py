@@ -50,11 +50,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "rights the document then refers to that file; without them a new path gets a copy (saved_as_copy true) and "
         "the open document keeps its own file, which it may not overwrite (DOCUMENT_NOT_AUTHORIZED). Also fails with ASSEMBLY_REQUIRED or NATIVE_SAVE_FAILED."),
     "close_part": (
-        "Closes the active part or assembly if this session opened it or holds edit rights (DOCUMENT_NOT_AUTHORIZED "
-        "otherwise). Unsaved changes in a document this server did not create fail with "
-        "UNSAVED_CHANGES_PRESENT unless save=true or discard_changes=true. save=true first re-saves it to its existing file, which needs "
-        "allow_edit=true rights and fails with DOCUMENT_READ_ONLY or SAVE_PATH_REQUIRED for a read-only or "
-        "never-saved document."),
+        "Closes the active document if this session opened it or holds edit rights (DOCUMENT_NOT_AUTHORIZED "
+        "otherwise). Unsaved changes in a document this server did not create fail with UNSAVED_CHANGES_PRESENT "
+        "unless save=true or discard_changes=true. So do changes in parts that close with their assembly or drawing: "
+        "documents names them, and save=true does not save them. save=true first re-saves the document to its "
+        "existing file, which needs allow_edit=true rights and fails with DOCUMENT_READ_ONLY or SAVE_PATH_REQUIRED "
+        "for a read-only or never-saved document."),
     "rebuild": (
         "Forces a rebuild of the active document (top_only=true rebuilds only the top level) and lists features "
         "that report rebuild errors with their native codes; ok is false if any feature is broken, and the "

@@ -197,6 +197,15 @@ def _result(session, feature, name=None, **extra):
     return session.feature_result(binding.wrap(feature, "IFeature"), name=name, **extra)
 
 
+def _discard(session, feature, message):
+    """Delete a feature that this call has just made."""
+    model = _model(session, part=True)
+    model.ClearSelection2(True)
+    _select(session, feature)
+    if not _extension(model).DeleteSelection2(0):
+        raise CadError("FEATURE_DELETE_FAILED", message)
+
+
 def _definition(model, kind, interface):
     value = binding.wrap(_manager(model).CreateDefinition(kind), interface)
     if value is None:
@@ -268,8 +277,26 @@ def split_body(session, plane, name="Split"):
     return _result(session, feature, name, body_count=len(bodies), external_files_created=False)
 
 
+_THREAD_SIZE = re.compile(r"M\s*(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)")
+
+
+def _thread_name(session, profile, diameter, pitch):
+    """The name a thread profile uses for a size.
+
+    SOLIDWORKS takes any text as a size and cuts its smallest thread for a name it does not know.
+    """
+    matches = (_THREAD_SIZE.fullmatch(str(name)) for name in session._ensure().GetConfigurationNames(profile) or ())
+    names = {tuple(map(float, match.groups())): match.group() for match in matches if match}
+    if names and (diameter, pitch) not in names:
+        nearest = sorted(names, key=lambda size: (abs(size[0] - diameter), abs(size[1] - pitch)))[:5]
+        raise CadError("INVALID_THREAD_SIZE", "The installed thread profile does not have this size.",
+                       closest_sizes=[names[size] for size in nearest])
+    # Without a readable list the usual spelling is tried and checked on the finished thread.
+    return names.get((diameter, pitch), f"M{diameter:g}x{pitch}")
+
+
 def add_thread(session, size, x_mm, y_mm, z_mm, length_mm, internal=False, name="Thread"):
-    match = re.fullmatch(r"M\s*(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)", _text(size, "size"))
+    match = _THREAD_SIZE.fullmatch(_text(size, "size"))
     if not match or type(internal) is not bool:
         raise CadError("INVALID_ARGUMENT", "Use an explicit metric size such as M10x1.5 and a boolean internal flag.")
     diameter, pitch = map(float, match.groups())
@@ -301,13 +328,19 @@ def add_thread(session, size, x_mm, y_mm, z_mm, length_mm, internal=False, name=
     if definition.InitializeThreadData() is False:
         raise CadError("THREAD_PROFILE_UNAVAILABLE", "Native thread-profile initialization failed.")
     definition.Type = "Metric Tap" if internal else "Metric Die"
-    definition.Size = size
+    definition.Size = size = _thread_name(session, str(definition.Type), diameter, pitch)
     definition.Edge = candidates[0]
     definition.EndCondition = 0
     definition.BlindDepth = length / 1000
     definition.RightHanded = True
     definition.ThreadMethod = 0
-    feature = _manager(model).CreateFeature(definition)
+    feature = binding.wrap(_manager(model).CreateFeature(definition), "IFeature")
+    if feature is not None:
+        made = binding.wrap(feature.GetDefinition(), "IThreadFeatureData")
+        if made is None or str(made.Size) != size:
+            _discard(session, feature, "SOLIDWORKS cut another thread size and it could not be removed.")
+            raise CadError("INVALID_THREAD_SIZE", "SOLIDWORKS cut another thread size, so the thread was removed again.",
+                           requested_size=size, native_size=None if made is None else str(made.Size))
     return _result(session, feature, name, size=size, pitch_mm=pitch, nominal_diameter_mm=diameter,
                    start_diameter_mm=diameters[0], length_mm=length, internal=internal)
 
@@ -535,10 +568,7 @@ def add_chamfer(session, distance_mm, edges="all", name="Chamfer", angle_deg=45.
         feature = create(chosen, options)
         verdict = side()
         if verdict is False:
-            model.ClearSelection2(True)
-            _select(session, feature)
-            if not _extension(model).DeleteSelection2(0):
-                raise CadError("FEATURE_DELETE_FAILED", "The chamfer measured from the wrong face could not be replaced.")
+            _discard(session, feature, "The chamfer measured from the wrong face could not be replaced.")
             feature = create(_reacquire(model, saved, "IEdge"), options | CHAMFER_FLIP)
             verdict = side()
             if verdict is False:

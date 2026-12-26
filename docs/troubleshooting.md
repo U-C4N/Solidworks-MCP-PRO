@@ -64,9 +64,9 @@ Without `--offline` the self-test also looks for an already running SOLIDWORKS i
 
 ### UNSAVED_CHANGES_PRESENT
 
-**Meaning:** `close_part` would throw away unsaved changes in a document that this server did not create or import. They may be your own work. Nothing was changed and the document is still open.
+**Meaning:** `close_part` would throw away unsaved changes, which may be your own work. They are in a document that this server did not create or import, or in the parts that `documents` names, which would close with their assembly or drawing. Nothing was changed and the document is still open.
 
-**What to do:** Decide whether to keep the changes. `save=true` saves them to the existing file and needs edit rights; `discard_changes=true` drops them. An assistant should ask you first.
+**What to do:** Decide whether to keep the changes. `save=true` saves the document itself to its existing file and needs edit rights. It does not save what `documents` names: open each of these files first with `open_part` or `open_assembly` (`allow_edit=true`) and save it to its own path with `save_part` or `save_assembly` (`overwrite=true`). `discard_changes=true` drops all of these changes. An assistant should ask you first.
 
 ### SETTING_NOT_RETAINED
 

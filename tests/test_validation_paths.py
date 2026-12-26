@@ -4,6 +4,7 @@ from jsonschema import Draft202012Validator
 import pytest
 
 from solidworks_mcp_pro.native.catalogue import contracts
+from solidworks_mcp_pro.native.descriptions import FIELD_DESCRIPTIONS
 from solidworks_mcp_pro.validation import augment_schema, guard_native_write, normalize_args
 
 
@@ -76,6 +77,33 @@ def test_bom_path_is_optional_and_ends_in_csv(tmp_path):
 def accepted(tool, **arguments):
     schema = augment_schema(tool, contracts()[tool])
     return Draft202012Validator(schema).is_valid(normalize_args(tool, arguments))
+
+
+def test_point_inputs_accept_exactly_the_sizes_they_describe():
+    checked, wrong = set(), []
+    for tool, contract in contracts().items():
+        properties = augment_schema(tool, contract)["properties"]
+        for field in {"points_mm", "path_mm", "profile_mm", "start_mm", "end_mm", "toward_mm", "about_mm",
+                      "point_mm", "offset_mm", "from_dir"} & set(properties):
+            text = FIELD_DESCRIPTIONS.get(f"{tool}.{field}") or FIELD_DESCRIPTIONS[field]
+            described = {size for size, form in ((2, "[x, y]"), (3, "[x, y, z]")) if form in text}
+            many = field in {"points_mm", "path_mm", "profile_mm"}
+            validator = Draft202012Validator(properties[field])
+            taken = {size for size in (1, 2, 3, 4)
+                     if validator.is_valid([[i * 7 + 1] * size for i in range(3)] if many else [1] * size)}
+            checked.add((tool, field))
+            if taken != described:
+                wrong.append((tool, field, sorted(described), sorted(taken)))
+    assert not wrong and len(checked) > 20
+    for tool in ("add_swept_pipe", "add_swept_profile"):
+        assert (tool, "path_mm") in checked
+
+
+def test_points_of_one_profile_have_one_size():
+    assert accepted("add_swept_pipe", diameter_mm=4, path_mm=[[0, 0, 0], [50, 0, 0], [50, 30, 40]])
+    assert accepted("add_swept_pipe", diameter_mm=4, path_mm=[[0, 0], [50, 0]])
+    assert not accepted("add_swept_pipe", diameter_mm=4, path_mm=[[0, 0, 0], [50, 0]])
+    assert not accepted("add_swept_pipe", diameter_mm=4, path_mm=[[0, 0, 0]])
 
 
 def test_hole_schemas_accept_one_centre_form():

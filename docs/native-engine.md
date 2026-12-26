@@ -67,9 +67,9 @@ The engine is exercised with the external CAD MCP package uninstalled.
 This creates new scratch documents and requires an initially empty running CAD
 session. It does not adopt or close existing user documents.
 
-The six tools of 0.9.0 and its geometry corrections have offline tests only.
-`scripts\validate_live_090.py --list` shows the live cases written for them; they have
-not been run.
+The six tools of 0.9.0 and its geometry corrections have their own live cases, which
+`scripts\validate_live_090.py --list` shows. Both sets ran for
+[0.9.1](validation-v0.9.1.md).
 
 A successful fixture establishes the documented inputs on the tested installation.
 It does not establish every optional parameter or every SOLIDWORKS version.

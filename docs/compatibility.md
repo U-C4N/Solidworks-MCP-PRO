@@ -4,13 +4,12 @@ What has and has not been verified, per SOLIDWORKS version and UI language. "Liv
 acceptance suite ran against a licensed, running SOLIDWORKS session. Everything else is covered by unit
 tests with fake COM objects only.
 
-No live run exists for 0.9.0. Every combination below is therefore **not verified live** for 0.9.0; the one
-live result belongs to v0.7.0.
+0.9.1 ran live on SOLIDWORKS 2026 SP4.1 only ([record](validation-v0.9.1.md)). 0.9.0 and 0.8.0 were never run live.
 
 | SOLIDWORKS | Language | Verification level | Notes |
 |---|---|---|---|
-| 2026 SP4.1 | English | Not verified live (0.9.0) | Developed against the type information of this version; `scripts/validate_live_090.py` has not been run. |
-| 2025, 2027 and other languages | Any | Not verified live (0.9.0) | Settings that a version does not know are reported as unsupported. The rows below still apply. |
+| 2026 SP4.1 | English, feature names in Turkish | **Live acceptance** (0.9.1) | All CAD tools and the cases of `scripts/validate_live_090.py`. |
+| 2025, 2027 and other languages | Any | Not verified live (0.9.1) | Settings that a version does not know are reported as unsupported. The rows below still apply. |
 | 2025 | English | Not verified live | Uses the same API calls as 2026; expected to work, no live run. |
 | 2025 | Other | Not verified live | Carries the 0.8.0 localized isometric view lookup; no live run. |
 | 2026 SP4.1 | English | **Live acceptance** (v0.7.0) | The only configuration with a live acceptance run. |
@@ -18,8 +17,8 @@ live result belongs to v0.7.0.
 | 2027 | English | Not verified live | Carries the 0.8.0 `keep_inside` change (mid-plane blind cut instead of the flipped through-all cut 2027 refuses); no live run. |
 | 2027 | Other | Not verified live | Carries both the 0.8.0 `keep_inside` and the localized isometric changes; no live run. |
 
-In short: live acceptance exists only for **2026 SP4.1, English, v0.7.0**. SOLIDWORKS 2027 and
-non-English installs carry the 0.8.0 `keep_inside` and isometric changes, but no live run has confirmed
+In short: live acceptance exists only for **2026 SP4.1**, with v0.7.0 and 0.9.1. SOLIDWORKS 2027 and
+other languages carry the 0.8.0 `keep_inside` and isometric changes, but no live run has confirmed
 them yet.
 
 ## Check your installation

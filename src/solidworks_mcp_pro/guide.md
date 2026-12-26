@@ -1,6 +1,6 @@
 # SolidWorks MCP PRO agent guide
 
-Version 0.9.0. This is the index. Read only the topic you need: `pro_tool_help {"topic": "rights"}` or the resource `solidworks-pro://guide/rights`; `solidworks-pro://guide/all` is the whole text. Native geometry conventions are in `solidworks://guide`.
+Version 0.9.1. This is the index. Read only the topic you need: `pro_tool_help {"topic": "rights"}` or the resource `solidworks-pro://guide/rights`; `solidworks-pro://guide/all` is the whole text. Native geometry conventions are in `solidworks://guide`.
 
 ## Always
 

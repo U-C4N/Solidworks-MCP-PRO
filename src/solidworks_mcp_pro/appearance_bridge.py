@@ -159,6 +159,10 @@ def apply(
             if (not isinstance(color, (list, tuple)) or len(color) != 3
                     or any(type(channel) is not int or not 0 <= channel <= 255 for channel in color)):
                 raise AppearanceError("INVALID_ARGUMENT", f"Assignment {index} color_rgb must contain three integers in 0..255.")
+            if material_path.name.casefold() == "color.p2m":
+                raise AppearanceError("INVALID_ARGUMENT",
+                                      f"Assignment {index}: color.p2m shows the color of the component and ignores "
+                                      "color_rgb. Set that color with pro_colorize, or choose another .p2m file.")
             packed_color = color[0] | (color[1] << 8) | (color[2] << 16)
         else:
             packed_color = None

@@ -8,7 +8,7 @@ from typing import Any
 
 from mcp import types
 
-from ._bridge_common import same_file
+from ._bridge_common import same_file, typed
 from .native.errors import CadError
 from .native.session import disconnected
 from .native.worker import annotate_current
@@ -45,7 +45,8 @@ def _authorize(session, app, document_path, allow_edit) -> dict | None:
     allow_edit adopts the active document only when it is the file that
     document_path names. Returns a failure result instead of raising; None allows the call.
     """
-    model = getattr(app, "ActiveDoc", None)
+    # Without its interface the path of the document cannot be read.
+    model = typed(getattr(app, "ActiveDoc", None), "IModelDoc2")
     if model is None:
         return CadError("NO_ACTIVE_DOCUMENT", "An active part or assembly is required.",
                         mutation_started=False).result()

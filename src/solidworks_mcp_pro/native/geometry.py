@@ -561,11 +561,18 @@ def add_box(session, width_mm, height_mm, depth_mm, name="BlockExtrude"):
     width, height, depth = [number(v, k, positive=True) for v, k in
         ((width_mm, "width_mm"), (height_mm, "height_mm"), (depth_mm, "depth_mm"))]
     dimensions = {}
-    with _sketch(session) as (model, manager, _, feature):
+    with _sketch(session) as (model, manager, sketch, feature):
         manager.AddToDB = False
         native = manager.CreateCornerRectangle(0., 0., 0., width/1000, height/1000, 0.)
         if not isinstance(native, (tuple, list)) or len(native) != 4:
             raise CadError("RECTANGLE_CREATION_FAILED", "The native rectangle did not return four sides.")
+        # While the user holds Shift, in any program, SOLIDWORKS draws a square and keeps its sides equal.
+        # Without that relation the two dimensions below give it the requested size.
+        relations = binding.wrap(sketch.RelationManager, "ISketchRelationManager")
+        for relation in relations.GetRelations(0) or ():
+            relation = binding.wrap(relation, "ISketchRelation")
+            if int(relation.GetRelationType()) == 14:  # swConstraintType_SAMELENGTH
+                relations.DeleteRelation(relation)
         lines = [binding.wrap(segment, "ISketchLine") for segment in native]
         axes = {}
         for line in lines:

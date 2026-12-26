@@ -75,12 +75,29 @@ def _same_signature(before, after) -> bool:
     return math.isclose(new, old, rel_tol=1e-9, abs_tol=1e-6)
 
 
-def _component_paths(assembly_model) -> set[str]:
-    components = binding.wrap(assembly_model, "IAssemblyDoc").GetComponents(False) or ()
-    if not isinstance(components, (list, tuple)) or len(components) > 10000:
-        raise CadError("COMPONENT_INVENTORY_INVALID", "Cannot verify retained source references.")
-    paths = (str(binding.wrap(component, "IComponent2").GetPathName()) for component in components)
-    return {os.path.normcase(path) for path in paths if path}
+def _path_key(document) -> str:
+    return os.path.normcase(str(document.GetPathName()))
+
+
+def _held_paths(document) -> set[str]:
+    """Paths of the documents that an open assembly or drawing keeps loaded.
+
+    A suppressed or lightweight component, and a view without its model, keep nothing.
+    """
+    kind = int(document.GetType())
+    if kind == 2:
+        components = binding.wrap(document, "IAssemblyDoc").GetComponents(False) or ()
+        if not isinstance(components, (list, tuple)) or len(components) > 10000:
+            raise CadError("COMPONENT_INVENTORY_INVALID", "Cannot verify retained source references.")
+        components = (binding.wrap(component, "IComponent2") for component in components)
+        holders = (component for component in components if component.GetModelDoc2() is not None)
+    elif kind == 3:
+        views = (binding.wrap(view, "IView").ReferencedDocument
+                 for sheet in binding.wrap(document, "IDrawingDoc").GetViews() or () for view in sheet)
+        holders = (binding.wrap(model, "IModelDoc2") for model in views if model is not None)
+    else:
+        return set()
+    return {_path_key(holder) for holder in holders} - {""}
 
 
 def same_object(first, second) -> bool:
@@ -246,29 +263,54 @@ class NativeSession:
         self._model = None
         self._topology_cache = {}
 
-    def _kept_by_assemblies(self, documents) -> set[str]:
-        """Component paths of the given assemblies, which keep those documents loaded."""
-        paths = set()
-        for document in documents:
+    def _kept_by(self, documents, hidden) -> set[str]:
+        """Paths of the documents that the given ones keep loaded, directly or through a hidden assembly."""
+        paths, pending = set(), list(documents)
+        while pending:
             try:
-                if int(document.GetType()) == 2:
-                    paths |= _component_paths(document)
+                held = _held_paths(pending.pop()) - paths
             except Exception:
-                continue  # Its hidden components are then protected like any other document.
+                continue  # What it holds is then protected like any other hidden document.
+            paths |= held
+            pending += [doc for doc in hidden if _path_key(doc) in held]
         return paths
 
+    def _hidden_with(self, model, others) -> tuple[set[str], list]:
+        """Paths that other documents keep loaded, and the hidden documents that close with model.
+
+        SOLIDWORKS unloads the hidden models of a closing assembly or drawing together with it.
+        """
+        hidden = [doc for doc in others if not doc.Visible]
+        if not hidden:
+            return set(), []
+        own = self._kept_by([model], hidden)
+        # Another document can keep model itself loaded, and with it everything that model uses.
+        kept = self._kept_by([doc for doc in others if _path_key(doc) not in own or doc.Visible], [*hidden, model])
+        return kept, [doc for doc in hidden if _path_key(doc) in own - kept]
+
+    def unsaved_parts(self, model) -> list[str]:
+        """Titles of the hidden documents with unsaved changes that would close with model."""
+        if int(model.GetType()) not in (2, 3):
+            return []
+        others = [doc for doc in self._open_documents() if not same_object(doc, model)]
+        # The file of an assembly contains its virtual parts, and SOLIDWORKS marks it as changed with them.
+        return [str(doc.GetTitle()) for doc in self._hidden_with(model, others)[1]
+                if bool(doc.GetSaveFlag()) and f"{os.sep}VC~~{os.sep}" not in str(doc.GetPathName())]
+
     def close_document(self, model, *, allow_referenced_hidden=False):
-        """Close one document without SOLIDWORKS retiring other hidden models."""
+        """Close one document; hidden ones stay loaded, except the models that only this one uses."""
         self._check_thread()
         app = self._ensure()
         title, path = str(model.GetTitle()), str(model.GetPathName())
         others = [doc for doc in self._open_documents() if not same_object(doc, model)]
+        kept, leaving = self._hidden_with(model, others)
+        others = [doc for doc in others if not any(doc is part for part in leaving)]
         visibility = [(doc, bool(doc.Visible)) for doc in others]
         app_visible = getattr(app, "Visible", None)
         user_control = getattr(app, "UserControl", None)
         frame = binding.wrap(app.Frame(), "IFrame") if app_visible is False and callable(getattr(app, "Frame", None)) else None
         frame_invisible = bool(frame.KeepInvisible) if frame is not None else None
-        original_rights = dict(self.rights(model))
+        original_rights = [(doc, dict(self.rights(doc))) for doc in (model, *leaving)]
         was_target = same_object(model, self._model)
         changed, failure, restoration_errors, forgotten = [], None, [], False
         retained = False
@@ -279,29 +321,27 @@ class NativeSession:
                     raise CadError("FRAME_VISIBILITY_UNVERIFIED", "Cannot keep the original hidden application frame protected.")
             # CloseDoc also closes *all* non-active hidden documents. Protect
             # their UI lifetime first, regardless of this session's edit rights.
-            # Components of an assembly that stays open are kept by it, and
+            # An assembly or drawing that stays open keeps its own models, and
             # showing each of them could open hundreds of windows.
-            hidden = [doc for doc, visible in visibility if not visible]
-            kept = self._kept_by_assemblies(others) if hidden else set()
-            for doc in hidden:
-                if not kept or os.path.normcase(str(doc.GetPathName())) not in kept:
+            for doc in (doc for doc, visible in visibility if not visible):
+                if not kept or _path_key(doc) not in kept:
                     changed.append(doc)
                     doc.Visible = True
                     if not bool(doc.Visible):
                         raise CadError("DOCUMENT_VISIBILITY_UNVERIFIED", "Cannot protect another hidden document before closing.")
-            self.forget(model)
             forgotten = True
+            for doc in (model, *leaving):
+                self.forget(doc)
             app.CloseDoc(title)
             remaining = self._open_documents()
             matches = [doc for doc in remaining if str(doc.GetTitle()) == title and str(doc.GetPathName()) == path]
             if matches:
-                # Closing an assembly's source window leaves referenced model
-                # data loaded. Accept this only with an actual component-path
+                # Closing the window of a model that an assembly or drawing uses
+                # leaves its data loaded. Accept this only with an actual
                 # reference and hidden native window, never a generic bypass.
                 referenced = False
                 if allow_referenced_hidden and path and len(matches) == 1 and not bool(matches[0].Visible):
-                    referenced = any(int(doc.GetType()) == 2 and os.path.normcase(path) in _component_paths(doc)
-                                     for doc in others)
+                    referenced = os.path.normcase(path) in self._kept_by(others, [])
                 if not referenced:
                     raise CadError("DOCUMENT_CLOSE_UNVERIFIED", "The requested document remains open.")
                 retained = True
@@ -312,14 +352,16 @@ class NativeSession:
                 self._model = None
         except Exception as exc:
             failure = exc
-            if forgotten and (original_rights["editable"] or original_rights["opened"]):
+            for doc, rights in original_rights if forgotten else ():
+                if not rights["editable"] and not rights["opened"]:
+                    continue
                 try:
-                    survivor = next((doc for doc in self._open_documents() if same_object(doc, model)), None)
+                    survivor = next((open_ for open_ in self._open_documents() if same_object(open_, doc)), None)
                     if survivor is not None:
-                        self.remember(survivor, editable=original_rights["editable"], opened=original_rights["opened"],
-                                      created=original_rights["created"])
-                        if "history" in original_rights:
-                            self.rights(survivor)["history"] = original_rights["history"]
+                        self.remember(survivor, editable=rights["editable"], opened=rights["opened"],
+                                      created=rights["created"])
+                        if "history" in rights:
+                            self.rights(survivor)["history"] = rights["history"]
                 except Exception:
                     pass
         finally:

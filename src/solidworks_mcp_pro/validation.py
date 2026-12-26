@@ -39,11 +39,12 @@ POINT2, POINT3 = vector(2), vector(3)
 POLYGON2 = array(POINT2, 3)
 POLYGON3 = array(POINT3, 3)
 POLYGON_PLANE = {"anyOf": [POLYGON2, POLYGON3]}
+PATH = {"anyOf": [array(POINT2, 2), array(POINT3, 2)]}
 RADII = {"anyOf": [NONNEGATIVE, array(NONNEGATIVE)]}
 SEGMENT = {
     "type": "object",
     "properties": {"line": POINT2, "arc": POINT2, "spline": array(POINT2),
-                   "center": POINT2, "through": POINT2, "tangent": {"type": "boolean"}},
+                   "through": POINT2, "tangent": {"type": "boolean"}},
     "oneOf": [{"required": ["line"]}, {"required": ["arc"]}, {"required": ["spline"]}],
     "additionalProperties": False,
 }
@@ -59,8 +60,8 @@ RULES: dict[str, dict[str, dict]] = {
     "add_revolved_profile": {"profile_mm": POLYGON2, "axis_mm": array(POINT2, 2, 2),
                              "angle_deg": {"type": "number", "exclusiveMinimum": 0, "maximum": 360},
                              "corner_radii_mm": RADII},
-    "add_swept_pipe": {"path_mm": array(POINT2, 2), "diameter_mm": POSITIVE, "bend_radius_mm": NUMBER},
-    "add_swept_profile": {"profile_mm": POLYGON2, "path_mm": array(POINT2, 2),
+    "add_swept_pipe": {"path_mm": PATH, "diameter_mm": POSITIVE, "bend_radius_mm": NUMBER},
+    "add_swept_profile": {"profile_mm": POLYGON2, "path_mm": PATH,
                           "bend_radius_mm": NUMBER, "corner_radii_mm": RADII},
     "add_lofted_solid": {"profiles_mm": array({"anyOf": [POLYGON2, ROUND_SECTION]}, 2),
                          "heights_mm": array(NUMBER, 2)},
@@ -103,9 +104,9 @@ RULES: dict[str, dict[str, dict]] = {
 }
 RULES["cut_revolve"] = RULES["add_revolved_profile"]
 for _name, _points in (
-    ("add_extruded_profile", POLYGON2), ("add_extruded_spline", POLYGON2),
-    ("add_extruded_profile_on_plane", POLYGON_PLANE), ("add_extruded_profile_on_face", POLYGON3),
-    ("cut_profile", POLYGON2), ("cut_profile_on_face", POLYGON3),
+    ("add_extruded_profile", POLYGON_PLANE), ("add_extruded_spline", POLYGON2),
+    ("add_extruded_profile_on_plane", POLYGON_PLANE), ("add_extruded_profile_on_face", POLYGON_PLANE),
+    ("cut_profile", POLYGON2), ("cut_profile_on_face", POLYGON_PLANE),
     ("cut_profile_through_plane", POLYGON_PLANE),
 ):
     RULES[_name] = {"points_mm": _points, "depth_mm": POSITIVE, "corner_radii_mm": RADII,

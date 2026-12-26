@@ -1,0 +1,1487 @@
+{
+ "schema_version": 1,
+ "version": "0.9.1",
+ "kind": "live_acceptance",
+ "solidworks_revision": "34.4.1",
+ "live_cases": [
+  {
+   "name": "empty_undo_recording",
+   "ok": true,
+   "observed": {
+    "finish_returned": false
+   },
+   "ms": 2569
+  },
+  {
+   "name": "chamfer_one_edge",
+   "ok": true,
+   "observed": {
+    "volume_mm3": 11979.999999999998,
+    "expected_mm3": 11980.0,
+    "top_area_mm2": 1160.0,
+    "expected_top_mm2": 1160,
+    "direction_verified": true
+   },
+   "ms": 4032
+  },
+  {
+   "name": "chamfer_30_degrees",
+   "ok": true,
+   "observed": {
+    "volume_mm3": 11953.811978464828,
+    "expected_mm3": 11953.81197846483,
+    "top_area_mm2": 1119.9999999999993,
+    "expected_top_mm2": 1120,
+    "direction_verified": true
+   },
+   "ms": 4492
+  },
+  {
+   "name": "sweep_start",
+   "ok": true,
+   "observed": {
+    "min_mm": [
+     10.0,
+     18.000000000000004,
+     -2.0
+    ],
+    "max_mm": [
+     50.0,
+     22.0,
+     2.0
+    ]
+   },
+   "ms": 2398
+  },
+  {
+   "name": "delete_with_absorbed",
+   "ok": true,
+   "observed": {
+    "absorbed": [
+     "Çizim2"
+    ]
+   },
+   "ms": 5134
+  },
+  {
+   "name": "four_hole_cut",
+   "ok": true,
+   "observed": {
+    "volume_mm3": 11497.34517542563,
+    "added_rows": 2
+   },
+   "ms": 4273
+  },
+  {
+   "name": "cut_revolve",
+   "ok": true,
+   "observed": {
+    "removed_mm3": 955.0441666912957
+   },
+   "ms": 3410
+  },
+  {
+   "name": "save_copy_keeps_path",
+   "ok": true,
+   "observed": {
+    "saved_as_copy": true
+   },
+   "ms": 4459
+  },
+  {
+   "name": "close_refuses_unsaved",
+   "ok": true,
+   "observed": {
+    "code": "UNSAVED_CHANGES_PRESENT"
+   },
+   "ms": 6778
+  },
+  {
+   "name": "custom_property",
+   "ok": true,
+   "observed": {
+    "value": "Gövde şası İğ"
+   },
+   "ms": 4465
+  },
+  {
+   "name": "configuration",
+   "ok": true,
+   "observed": {
+    "count": 1
+   },
+   "ms": 10161
+  },
+  {
+   "name": "unit_system_and_length_unit",
+   "ok": true,
+   "observed": {
+    "before": {
+     "unit_system": "MMGS",
+     "length_unit": "mm"
+    },
+    "changed_with_the_length_unit": [
+     "unit_system"
+    ]
+   },
+   "ms": 3079
+  },
+  {
+   "name": "setting_set_and_restore",
+   "ok": true,
+   "observed": {
+    "before": 20,
+    "tried": 17
+   },
+   "ms": 15
+  },
+  {
+   "name": "stl_per_component_names",
+   "ok": true,
+   "observed": {
+    "names": [
+     "parts - stl_part-1.STL",
+     "parts - stl_part-2.STL"
+    ]
+   },
+   "ms": 4662
+  },
+  {
+   "name": "view_repaint_between_steps",
+   "ok": true,
+   "observed": {
+    "different_pictures": 68
+   },
+   "ms": 11061
+  },
+  {
+   "name": "small_preview_not_cropped",
+   "ok": true,
+   "observed": {
+    "size_px": [
+     512,
+     367
+    ],
+    "model_share": 0.138
+   },
+   "ms": 4086
+  },
+  {
+   "name": "context_selection",
+   "ok": true,
+   "observed": {
+    "type": "face",
+    "feature": "Plate",
+    "surface": "plane",
+    "dimensions": [
+     "D1@Plate",
+     "width@Çizim1",
+     "height@Çizim1"
+    ]
+   },
+   "ms": 2849
+  },
+  {
+   "name": "edit_and_undo",
+   "ok": true,
+   "observed": {
+    "edit": "cp_2",
+    "build": "cp_1"
+   },
+   "ms": 9096
+  },
+  {
+   "name": "design_on_an_opened_part",
+   "ok": true,
+   "observed": {
+    "failed_edit": "DIMENSION_POSTCONDITION_FAILED",
+    "failed_build": "FEATURE_CREATION_FAILED"
+   },
+   "ms": 20685
+  },
+  {
+   "name": "context_of_an_assembly",
+   "ok": true,
+   "observed": {
+    "selection": {
+     "type": "face",
+     "component": "member-1",
+     "feature": "Plate",
+     "surface": "plane",
+     "dimensions": [
+      "D1@Plate",
+      "width@Çizim1",
+      "height@Çizim1"
+     ]
+    }
+   },
+   "ms": 5377
+  },
+  {
+   "name": "bracket_build_time",
+   "ok": true,
+   "observed": {
+    "seconds": 5.86,
+    "answer_characters": 893,
+    "step_ms": {
+     "plate": 1265,
+     "holes": 1250,
+     "round": 593
+    }
+   },
+   "ms": 5863
+  },
+  {
+   "name": "pipe_in_space",
+   "ok": true,
+   "observed": {
+    "volume_mm3": 1443.242084604628
+   },
+   "ms": 1584
+  },
+  {
+   "name": "profiles_on_a_face",
+   "ok": true,
+   "observed": {
+    "volume_mm3": 12300.000000000002
+   },
+   "ms": 4957
+  },
+  {
+   "name": "measure_and_rename",
+   "ok": true,
+   "observed": {
+    "pair": [
+     "angle_deg",
+     "distance_mm",
+     "native_duration_ms",
+     "native_engine",
+     "normal_distance_mm",
+     "ok",
+     "operation_id",
+     "operation_status",
+     "parallel",
+     "perpendicular",
+     "status",
+     "total_area_mm2"
+    ],
+    "face": [
+     "area_mm2",
+     "native_duration_ms",
+     "native_engine",
+     "ok",
+     "operation_id",
+     "operation_status",
+     "perimeter_mm",
+     "status"
+    ]
+   },
+   "ms": 5088
+  },
+  {
+   "name": "bom_counts_and_csv",
+   "ok": true,
+   "observed": {
+    "counts": {
+     "bom_first": 2,
+     "bom_second": 1
+    },
+    "skipped": 0
+   },
+   "ms": 9046
+  },
+  {
+   "name": "internal_threads",
+   "ok": true,
+   "observed": {
+    "removed_mm3": {
+     "M3x0.5": 5.033,
+     "M6x1": 20.124
+    }
+   },
+   "ms": 7356
+  },
+  {
+   "name": "hole_on_split_face",
+   "ok": true,
+   "observed": {
+    "holes": 2
+   },
+   "ms": 6233
+  },
+  {
+   "name": "build_rolls_back",
+   "ok": true,
+   "observed": {
+    "code": "FEATURE_CREATION_FAILED"
+   },
+   "ms": 8255
+  },
+  {
+   "name": "undo_refuses_foreign_change",
+   "ok": true,
+   "observed": {},
+   "ms": 3780
+  },
+  {
+   "name": "closed_by_the_user",
+   "ok": true,
+   "observed": {
+    "target_lost": true
+   },
+   "ms": 5044
+  },
+  {
+   "name": "part_used_by_an_assembly",
+   "ok": true,
+   "observed": {
+    "still_referenced": true
+   },
+   "ms": 6979
+  },
+  {
+   "name": "changed_part_of_an_assembly",
+   "ok": true,
+   "observed": {
+    "documents": [
+     "changed.SLDPRT"
+    ]
+   },
+   "ms": 15179
+  },
+  {
+   "name": "drawing_keeps_its_part",
+   "ok": true,
+   "observed": {},
+   "ms": 12548
+  },
+  {
+   "name": "drawing_keeps_its_assembly",
+   "ok": true,
+   "observed": {
+    "documents": [
+     "shown.SLDPRT",
+     "shown.SLDASM"
+    ]
+   },
+   "ms": 9242
+  },
+  {
+   "name": "box_while_shift_is_held",
+   "ok": true,
+   "observed": {
+    "dimensions": {
+     "depth": "D1@Plate",
+     "width": "width@Çizim1",
+     "height": "height@Çizim1"
+    }
+   },
+   "ms": 4216
+  },
+  {
+   "name": "opened_assembly_needs_allow_edit",
+   "ok": true,
+   "observed": {
+    "configurations": [
+     "Default",
+     "Other"
+    ]
+   },
+   "ms": 12249
+  },
+  {
+   "name": "cameras_material_and_scene",
+   "ok": true,
+   "observed": {
+    "material": "acrylic.p2m"
+   },
+   "ms": 14179
+  },
+  {
+   "name": "assembly_copy",
+   "ok": true,
+   "observed": {
+    "from_the_temporary_folder": "PACK_AND_GO_SOURCE_UNAVAILABLE"
+   },
+   "ms": 19956
+  },
+  {
+   "name": "sheet_bending",
+   "ok": true,
+   "observed": {
+    "heights_mm": {
+     "45": 19.650628519671752,
+     "90": 26.180510101314038,
+     "0": 1.5002
+    }
+   },
+   "ms": 6030
+  },
+  {
+   "name": "plan_of_steps",
+   "ok": true,
+   "observed": {
+    "steps": 3
+   },
+   "ms": 3749
+  },
+  {
+   "name": "pictures_and_meshes",
+   "ok": true,
+   "observed": {
+    "mesh_mm3": 12000.0
+   },
+   "ms": 10995
+  },
+  {
+   "name": "doctor_reaches_solidworks",
+   "ok": true,
+   "observed": {
+    "findings": {
+     "quick": [
+      "install_metadata"
+     ],
+     "full": [
+      "dialog_prone_options",
+      "dialog_prone_options",
+      "dialog_prone_options",
+      "dialog_prone_options",
+      "dialog_prone_options",
+      "dialog_prone_options",
+      "install_metadata"
+     ]
+    }
+   },
+   "ms": 3463
+  },
+  {
+   "name": "coupled_settings",
+   "ok": true,
+   "observed": {
+    "backup": false,
+    "deviation": [
+     5.0990195135927854e-05,
+     5.1239621825112155e-05
+    ]
+   },
+   "ms": 4503
+  },
+  {
+   "name": "every_document_setting",
+   "ok": true,
+   "observed": {
+    "values": 40,
+    "changed": 11
+   },
+   "ms": 5514
+  },
+  {
+   "name": "every_system_setting",
+   "ok": true,
+   "observed": {
+    "changed": 25,
+    "skipped": [
+     "material_folders",
+     "default_save_folder",
+     "autorecover_folder"
+    ]
+   },
+   "ms": 496
+  }
+ ],
+ "native_tools": [
+  {
+   "tool": "get_status",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 1464,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "new_part",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 2531,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "list_documents",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 1535,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "activate_document",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 1319,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "rebuild",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 4384,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "save_part",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 4395,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "open_part",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 6924,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "close_part",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 4212,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "new_assembly",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 3757,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "save_assembly",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 3887,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "open_assembly",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 6681,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "export",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 4570,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "screenshot",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 4784,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "make_drawing",
+   "group": "foundation",
+   "status": "passed",
+   "ms": 5718,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_box",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 3534,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_extruded_profile",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 3108,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_extruded_spline",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 2993,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_disc",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 2895,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_cylinder",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 2396,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_cone",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 2389,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_revolved_profile",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 2384,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_swept_pipe",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 1826,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_swept_profile",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 2692,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_lofted_solid",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 3514,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "loft_sketches",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4403,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "cut_profile_through_plane",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4421,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_plane",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 3841,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_extruded_profile_on_plane",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 3391,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_rib",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 6149,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_hole",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4456,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_counterbore_hole",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4869,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_hole_on_face",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4426,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_hole_wizard",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4662,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_boss_on_face",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4477,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_extruded_profile_on_face",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4485,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_text_on_face",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4432,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "cut_profile",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4429,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "cut_profile_on_face",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4443,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "cut_offset_pocket",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4455,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "cut_slot",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4512,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_extruded_slot",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 2883,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "extrude_sketch",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 3234,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_sketch",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4395,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "cut_sketch",
+   "group": "geometry",
+   "status": "passed",
+   "ms": 4813,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "list_bodies",
+   "group": "features",
+   "status": "passed",
+   "ms": 3323,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "combine_bodies",
+   "group": "features",
+   "status": "passed",
+   "ms": 4566,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "split_body",
+   "group": "features",
+   "status": "passed",
+   "ms": 4311,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_thread",
+   "group": "features",
+   "status": "passed",
+   "ms": 4259,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_fillet",
+   "group": "features",
+   "status": "passed",
+   "ms": 3828,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_full_round",
+   "group": "features",
+   "status": "passed",
+   "ms": 3754,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_chamfer",
+   "group": "features",
+   "status": "passed",
+   "ms": 3846,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_linear_pattern",
+   "group": "features",
+   "status": "passed",
+   "ms": 4992,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_circular_pattern",
+   "group": "features",
+   "status": "passed",
+   "ms": 5553,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_mirror",
+   "group": "features",
+   "status": "passed",
+   "ms": 5280,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_shell",
+   "group": "features",
+   "status": "passed",
+   "ms": 3873,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "set_dimension",
+   "group": "features",
+   "status": "passed",
+   "ms": 3679,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "list_dimensions",
+   "group": "features",
+   "status": "passed",
+   "ms": 4072,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "read_sketch",
+   "group": "features",
+   "status": "passed",
+   "ms": 5616,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "list_features",
+   "group": "features",
+   "status": "passed",
+   "ms": 4568,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "delete_feature",
+   "group": "features",
+   "status": "passed",
+   "ms": 5114,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "suppress_feature",
+   "group": "features",
+   "status": "passed",
+   "ms": 5131,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "reorder_feature",
+   "group": "features",
+   "status": "passed",
+   "ms": 4932,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "set_appearance",
+   "group": "features",
+   "status": "passed",
+   "ms": 3491,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "set_material",
+   "group": "features",
+   "status": "passed",
+   "ms": 3645,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "set_equation",
+   "group": "features",
+   "status": "passed",
+   "ms": 3652,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "set_equations",
+   "group": "features",
+   "status": "passed",
+   "ms": 3684,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "list_equations",
+   "group": "features",
+   "status": "passed",
+   "ms": 3706,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "delete_equation",
+   "group": "features",
+   "status": "passed",
+   "ms": 4025,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "get_mass_properties",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 3289,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "get_bounding_box",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 3335,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "list_faces",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 3657,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "list_edges",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 4820,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "check_printability",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 3907,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "insert_component",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 7335,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "list_components",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6011,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "delete_component",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6420,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "replace_component",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 9743,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "set_component_transform",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6060,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "add_mate",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6416,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "suppress_mate",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6780,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "delete_mate",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6961,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "check_interference",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 7354,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "measure_distance",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6106,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "get_assembly_bounding_box",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6089,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "check_motion",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 9628,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "slice_mesh",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 3481,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "compare_with_mesh",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 3447,
+   "cleanup_verified": true
+  },
+  {
+   "tool": "swept_region",
+   "group": "assembly",
+   "status": "passed",
+   "ms": 6877,
+   "cleanup_verified": true
+  }
+ ],
+ "engineering_steps": {
+  "ok": true,
+  "calls": [
+   {
+    "tool": "pro_connection_doctor",
+    "ok": true
+   },
+   {
+    "tool": "get_status",
+    "ok": true
+   },
+   {
+    "tool": "list_documents",
+    "ok": true
+   },
+   {
+    "tool": "new_part",
+    "ok": true
+   },
+   {
+    "tool": "add_box",
+    "ok": true
+   },
+   {
+    "tool": "add_hole",
+    "ok": true
+   },
+   {
+    "tool": "add_hole",
+    "ok": true
+   },
+   {
+    "tool": "add_hole",
+    "ok": true
+   },
+   {
+    "tool": "add_hole",
+    "ok": true
+   },
+   {
+    "tool": "add_hole",
+    "ok": true
+   },
+   {
+    "tool": "save_part",
+    "ok": true
+   },
+   {
+    "tool": "pro_validate_design",
+    "ok": true
+   },
+   {
+    "tool": "pro_validate_design",
+    "ok": true
+   },
+   {
+    "tool": "pro_variant_study",
+    "ok": true
+   },
+   {
+    "tool": "pro_variant_study",
+    "ok": true
+   },
+   {
+    "tool": "pro_variant_study",
+    "ok": true
+   },
+   {
+    "tool": "pro_validate_design",
+    "ok": true
+   },
+   {
+    "tool": "new_assembly",
+    "ok": true
+   },
+   {
+    "tool": "insert_component",
+    "ok": true
+   },
+   {
+    "tool": "insert_component",
+    "ok": true
+   },
+   {
+    "tool": "save_assembly",
+    "ok": true
+   },
+   {
+    "tool": "pro_validate_design",
+    "ok": true
+   }
+  ]
+ },
+ "fast_steps": {
+  "ok": true,
+  "calls": [
+   {
+    "tool": "get_status",
+    "ok": true,
+    "ms": 49
+   },
+   {
+    "tool": "list_documents",
+    "ok": true,
+    "ms": 2
+   },
+   {
+    "tool": "new_part",
+    "ok": true,
+    "ms": 933
+   },
+   {
+    "tool": "add_box",
+    "ok": true,
+    "ms": 2156
+   },
+   {
+    "tool": "save_part",
+    "ok": true,
+    "ms": 314
+   },
+   {
+    "tool": "pro_diagnose",
+    "ok": true,
+    "ms": 153
+   },
+   {
+    "tool": "pro_repair",
+    "ok": true,
+    "ms": 95
+   },
+   {
+    "tool": "pro_repair",
+    "ok": true,
+    "ms": 336
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 23
+   },
+   {
+    "tool": "save_part",
+    "ok": true,
+    "ms": 243
+   },
+   {
+    "tool": "new_assembly",
+    "ok": true,
+    "ms": 1000
+   },
+   {
+    "tool": "insert_component",
+    "ok": true,
+    "ms": 443
+   },
+   {
+    "tool": "insert_component",
+    "ok": true,
+    "ms": 346
+   },
+   {
+    "tool": "insert_component",
+    "ok": true,
+    "ms": 365
+   },
+   {
+    "tool": "insert_component",
+    "ok": true,
+    "ms": 382
+   },
+   {
+    "tool": "save_assembly",
+    "ok": true,
+    "ms": 444
+   },
+   {
+    "tool": "pro_diagnose",
+    "ok": true,
+    "ms": 881
+   },
+   {
+    "tool": "pro_assembly_pose",
+    "ok": true,
+    "ms": 48
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 45
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 212
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 216
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 211
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 219
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 42
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 40
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 42
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 39
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 43
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 247
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 218
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 219
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 214
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 41
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 215
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 208
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 214
+   },
+   {
+    "tool": "set_appearance",
+    "ok": true,
+    "ms": 243
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 44
+   },
+   {
+    "tool": "pro_colorize",
+    "ok": true,
+    "ms": 42
+   },
+   {
+    "tool": "pro_assembly_pose",
+    "ok": true,
+    "ms": 41
+   }
+  ]
+ },
+ "sha256_with_lf_line_ends": {
+  "src/solidworks_mcp_pro/__init__.py": "60bee5d2ea2538d539f558b4709ab81508224e209b27d62052406bf953b0789c",
+  "src/solidworks_mcp_pro/__main__.py": "f62b759b2fe633bc41a4387bf504a2ec502f643dd5922dc64053c9203670ff3b",
+  "src/solidworks_mcp_pro/_bridge_common.py": "74054b073cbb4d01448269625dbf97bb3f671e627b480ce219f010c607f6947b",
+  "src/solidworks_mcp_pro/animation_bridge.py": "99b9e0cf2ae299e1b60320e6edde07718e288d438444ea67346ef306b8e8e4e2",
+  "src/solidworks_mcp_pro/appearance_bridge.py": "0ed68e18a53eab6623a3cff8f52e96ece7a2d321689565762af6acf2b220536a",
+  "src/solidworks_mcp_pro/backend.py": "66798e04642b88959efc0ffbad8f903d30de0b43a36a8f98605ce249a2640329",
+  "src/solidworks_mcp_pro/bending_bridge.py": "7bf0f2efb08f80d35ced9a53266f4ad205b779faf051a6b095954c6c7d32e222",
+  "src/solidworks_mcp_pro/build.py": "184e50314573bc20a1adc6c682bc894f432454d718945d9aea64e3213d94183f",
+  "src/solidworks_mcp_pro/camera_bridge.py": "5b711c6b7c8a41832a593f123c43d7fd4610db434e8effedee1508ddd9a1ec71",
+  "src/solidworks_mcp_pro/client_snippets.py": "7cef63283c1e1ceeacab3e40511d5b7ead9fb55a439f24021862734c24d00399",
+  "src/solidworks_mcp_pro/color_bridge.py": "b5a61ce54c0fad75c8239576ce1172b21d223e3ecbe6d941eacf1eccdb3f2148",
+  "src/solidworks_mcp_pro/connection_doctor.py": "286bae4698097eacb1b5d18c3d9e8981e3731c1febee1cfd35134b79e148bbb8",
+  "src/solidworks_mcp_pro/design_validation.py": "0b95c979063d0ddb8c755103aac3827c33162623a62f836a8bdc44552128cfb8",
+  "src/solidworks_mcp_pro/diagnostics.py": "fb27133e16ab031b9402666b828e86d7a6b9fa031199f095245d0f9143431685",
+  "src/solidworks_mcp_pro/doctor.py": "5b3d6ef089a1d366b86874fa74fe9bf7353427e14a3938e361b630e6080b94ab",
+  "src/solidworks_mcp_pro/envelope.py": "5eaba9aa47f456451013885424d843d1a8fa59a35a99b33572e97f89a7290a36",
+  "src/solidworks_mcp_pro/fast_tools.py": "1392abc1f9cc697a1d84d9d601e36ce9b528bf4db9c924b4c6ec04a7264875dd",
+  "src/solidworks_mcp_pro/named_camera_bridge.py": "e959a647b586a9025a85625c299c0c05bd8abf00caab5d5791149e0479356ca6",
+  "src/solidworks_mcp_pro/native/__init__.py": "c750033ed8850128532931420d6c39e9f49c9dd55e7cd7012ee83e4edd37a1ba",
+  "src/solidworks_mcp_pro/native/assembly.py": "1a6e4cdd9fe5f00ca5f0922b9ce1861bd4b21b31d6140cea4552b33c58962ea0",
+  "src/solidworks_mcp_pro/native/binding.py": "adeaf0e7eaf31fe75ae1ad57f4878d6068a6598d17b7df0b2ee469303645a004",
+  "src/solidworks_mcp_pro/native/catalogue.py": "9b88e66a268b057992e3a49f3d8a964e95760e9392e494fb0af1c849ae8eacde",
+  "src/solidworks_mcp_pro/native/descriptions.py": "28954434e3e2efb9fac0da6e4f38ae6e4fabd7232e64c093815367afd561abae",
+  "src/solidworks_mcp_pro/native/dialogs.py": "c494bd2515a2da9400108eb68568d38e76050bd3589db5c082f8e58d2514755e",
+  "src/solidworks_mcp_pro/native/documents.py": "dfc66dfd1ea125df7d29f6de71ddda400701b0937e35805bf4d4b5ed262f6458",
+  "src/solidworks_mcp_pro/native/errors.py": "d6ba9210468394d76b9a1de7e4c24440ddabf8b752ee5659a0f4da69314baf7c",
+  "src/solidworks_mcp_pro/native/features.py": "96b4e006a30a5ad63e57f5495e87d659af004403ca87dacd6e321bcbacac177d",
+  "src/solidworks_mcp_pro/native/geometry.py": "86b16f09ddee47f5c9e4a7c51dc00b8b4bd61e5213e3524d58607ae0a7a5f004",
+  "src/solidworks_mcp_pro/native/live.py": "da51a0c8d33bb0a57a24377c00a43782076eca52c01456906d9d77b4eb4f82b0",
+  "src/solidworks_mcp_pro/native/mesh.py": "ed382f3b0edc7b1bcab52c52fde29df46aed851b158ee61961b4aabad1668167",
+  "src/solidworks_mcp_pro/native/message_filter.py": "982a94201815fb41d1bb06ba5c5373bd3169f1bdaa05fc5bacf43e7713519ea3",
+  "src/solidworks_mcp_pro/native/preference_guard.py": "52b192bf4e83bb5ca67cc0c4e8ef8d299afd1a4a3fd0cd770cc5d9d1b8a51853",
+  "src/solidworks_mcp_pro/native/runtime.py": "a2b237c22c5b819135ce0f6d00f7d06a3c41530a59b5222357b4be391474733e",
+  "src/solidworks_mcp_pro/native/session.py": "6290ce2e96146bf488ea646607b1fc9aae34e2a526dfe6d50fa9745dbf0a363f",
+  "src/solidworks_mcp_pro/native/topology.py": "4d8b504dddfe44ab9e89f5858579a924c98e1782b860bdbf1387e16e8f67df58",
+  "src/solidworks_mcp_pro/native/worker.py": "3388105653f731def2e437727c4f44bd377d9f889e978b61076b7e56736dc776",
+  "src/solidworks_mcp_pro/native_guard.py": "bce0ef04c1f6e27932bf216b0871e008c35781f2bfe018db5d6290a3e1af4b06",
+  "src/solidworks_mcp_pro/operations.py": "edd4c3cc2a6d96b993901404c911905a0dfa617d4b2f12be3bce7e55d362c730",
+  "src/solidworks_mcp_pro/pose_bridge.py": "92efdd6a0ad6c11e5c0574d3536bbd91b3ca89e9bb7ec4d9cc3c85345c346596",
+  "src/solidworks_mcp_pro/profiles.py": "6b1fbf565c2dc115a710c67e4d476113ce0d871dda2169e199a2cfd6ff4c86db",
+  "src/solidworks_mcp_pro/project_render_bridge.py": "5a80dbb91dafae874a8c36282dcd7ca0c30a1e2096891cf669177d95efdb094d",
+  "src/solidworks_mcp_pro/publish.py": "6bc949dc7d8c7a7b1585b191c96261ed62da0ec0ab6c6f171186ea729c240d00",
+  "src/solidworks_mcp_pro/release_tools.py": "fcfe1ccabd8ac48e8bbfbcf2b16c71636209b4822525fe10999cf1d3ffb2b6b5",
+  "src/solidworks_mcp_pro/render_job.py": "e616abc5c779b5cbe888cf33e2e8dd07a17b47672940501621b7489dc8376f85",
+  "src/solidworks_mcp_pro/render_state_bridge.py": "27aa623c98b541366958e7d4c2ae44eabd770f4bee701039bd0e5fc33d9c9cb1",
+  "src/solidworks_mcp_pro/render_validation.py": "fceee2b12105a28144434c722c0c3516b12689f40e2e043020f1f6349eb44117",
+  "src/solidworks_mcp_pro/renderer_process.py": "14717007e28fb7eca9d4b1222ee8df7f6a056597206bdee1c1d04d2dabc2ff48",
+  "src/solidworks_mcp_pro/results.py": "a0756df51a2cde819ceaa9699fd5b06335da5a0f07d4335e9f2b47c680aaf79c",
+  "src/solidworks_mcp_pro/scene_bridge.py": "7c408330a999514b3a2d0021ad27c61230d315ebff73e53c1bad193afffa9bc1",
+  "src/solidworks_mcp_pro/selftest.py": "dd712877fd564ca6bec7584b49444a99bad065aed56404845b4e313ab32fef39",
+  "src/solidworks_mcp_pro/server.py": "099beba04387ce9b1e16417293ae20973470eb2f30739a1feb14feb01c5cc68e",
+  "src/solidworks_mcp_pro/settings.py": "79c25e67c737e2311fe884cc60a2c32601f951b266bd39a244b75d352e91a890",
+  "src/solidworks_mcp_pro/shot_pack.py": "7264bf273391c26c3304433b11bc5d9a18fb4a33fcd27219fdcfb17b175df0be",
+  "src/solidworks_mcp_pro/storage.py": "58cf3660861e3a0647f0a69168a21f7e83bcf1e514c7da71cbbcc7f9d76f9089",
+  "src/solidworks_mcp_pro/tool_registry.py": "ffc0d10cdffc36cc3d6fbc3c4085034e88d2aab0d3b837307c63fc8ca845089f",
+  "src/solidworks_mcp_pro/tools_assembly.py": "5a131fc96e5563939bdfe6d972ce5931b1133945af2211190c77c39bd8fc842f",
+  "src/solidworks_mcp_pro/tools_core.py": "3018623b1f563e1611da5d6940b6a50a6a7cb7a64f851932c33bd0f2b58576ba",
+  "src/solidworks_mcp_pro/tools_live.py": "174a82c2ab96ee4a7e362bd9acfaee57bcc8158a36d213d92d8207ec092dac98",
+  "src/solidworks_mcp_pro/tools_settings.py": "c4c59e507356cc067eb866afa518b12b89997e0693305a515d502df79f0b8de7",
+  "src/solidworks_mcp_pro/tools_visualize.py": "65b8351d70938af72419423f2b7d9b76d84bd8be5b0e411beb6437d27c608b08",
+  "src/solidworks_mcp_pro/tools_workflows.py": "c29adad0b8e14e830a71c25d3dbf4412fcfe5df4d72bfaa00dff8ae47633594e",
+  "src/solidworks_mcp_pro/validation.py": "d2779dec761ffc7512bdcb547155cc9e2a6497176ce59baf8ee01b31349e9019",
+  "src/solidworks_mcp_pro/variant_study.py": "41cd89f8d75b33ad592c5e127c239469aeb3a3b9b81d1b7b3f89a023261d19c9",
+  "src/solidworks_mcp_pro/visibility_bridge.py": "70528d547225c20fc74b44590aeb91d7779458d4f2e3cd74cbde16f58b5c163f",
+  "src/solidworks_mcp_pro/visualization.py": "ceb69d53722056e29c657a380e36d6837600a156133eec1d7a0dcdeadad7d327",
+  "src/solidworks_mcp_pro/visualize_bridge.py": "36d6972c322bc667363af00aa6b0a18c8e79afaa064667ed395b6357c6dfcb0a",
+  "src/solidworks_mcp_pro/visualize_macro.py": "80fdc3b79c24a69e5fbcefb5317addcd58fd3d0f81e2e96d672fc12ee806a3a7",
+  "src/solidworks_mcp_pro/visualizelaunch.py": "62145dfbd4ad5c9967bec2bcee4f5f2ae9ce25567e3ebfa9cef0e3f8eda1feb3",
+  "src/solidworks_mcp_pro/workflow.py": "c4fe4fe4b4b6b436481b2e506ab2d2793906839d1586a7bd41fedb3c2e7e2350",
+  "scripts/validate_engineering_live.py": "ba84052f326b55f2e85debb868bddcc1086205a41881d9d4cf16d11fabc5ea29",
+  "scripts/validate_fast_live.py": "0b0b62eca46e6bbd7fe2805a8decb253c4b99d26efa22960d915fefa22b1cc1c",
+  "scripts/validate_live_090.py": "32457733807ad0f664fc8e5adc9c2d275d80bedac765d1c27d94f30a29db4639",
+  "scripts/validate_native_core_live.py": "586c75d9fba42e1808b3e5fade435e7b19792716ea1bd592602eec2ad69a6c15",
+  "scripts/validate_render_live.py": "99104059eba4ce34c6558f42638072967b6bb771312c62a34435e024c2adb9f9",
+  "scripts/native_cases_assembly.py": "6d2a653e55943fc5c3bca47b2ce5824949d17a62249ed7762cc825b3bc8118e8",
+  "scripts/native_cases_features.py": "cce286bda230adbac274074a013a8c52767fdc502d63f90f90eb35de0d14d555",
+  "scripts/native_cases_geometry.py": "794a29d71e7eca115b3a2d64ea0dc6b5a34c45efb9c1d610d123a44687e2013f"
+ }
+}

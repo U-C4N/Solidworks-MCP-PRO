@@ -135,7 +135,8 @@ class Model:
 
 
 @pytest.fixture
-def setup(tmp_path):
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setattr(bridge, "gettempdir", lambda: str(tmp_path / "temporary"))
     path = tmp_path / "press.sldasm"
     parts = [tmp_path / "spring.sldprt", tmp_path / "sheet.sldprt"]
     for item in [path, *parts]:
@@ -144,6 +145,9 @@ def setup(tmp_path):
 
     def dependencies(document, traverse, search, readonly):
         assert (traverse, search, readonly) == (True, False, False)
+        if document == str(path):
+            # A saved assembly can still name the folder that its parts were moved from.
+            return [value for part in parts for value in (part.stem, str(tmp_path / "before" / part.name.upper()))]
         names = model.Extension.package.GetDocumentSaveToNames()[1]
         assert document == names[0]
         return [value for name in names[1:] for value in (Path(name).name, name)]
@@ -308,6 +312,31 @@ def test_native_destination_outside_target_is_preflight_failure(setup):
     assert not output.exists() and app.ActiveDoc.Extension.saves == 0
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_parts_in_the_temporary_folder_are_named_before_write(setup, tmp_path, monkeypatch, listed):
+    # SOLIDWORKS 2026 never points the copy to such a part, and lists it only when it is named like the assembly.
+    app, path, output = setup
+    if listed:
+        monkeypatch.setattr(bridge, "gettempdir", lambda: str(tmp_path))
+    else:
+        del app.ActiveDoc.Extension.package.paths[1:]
+    with pytest.raises(bridge.AnimationError, match="PACK_AND_GO_SOURCE_UNAVAILABLE") as failure:
+        bridge.clone(app, path, output)
+    assert "sheet.sldprt, spring.sldprt" in str(failure.value).casefold() and "temporary folder" in str(failure.value)
+    assert not output.exists() and app.ActiveDoc.Extension.saves == 0
+
+
+def test_a_virtual_part_is_refused_as_one(setup, tmp_path):
+    app, path, output = setup
+    # SOLIDWORKS keeps an unpacked copy of a virtual part in the temporary folder.
+    virtual = tmp_path / "sheet^press.sldprt"
+    virtual.write_bytes(b"virtual part")
+    app.ActiveDoc.Extension.package.paths.append(virtual)
+    with pytest.raises(bridge.AnimationError, match="(?i)PACK_AND_GO_SOURCE_UNAVAILABLE.*virtual.*sheet.press"):
+        bridge.clone(app, path, output)
+    assert not output.exists()
+
+
 def test_flattened_name_collision_is_rejected_before_write(setup, tmp_path):
     app, path, output = setup
     other_folder = tmp_path / "nested"
@@ -339,7 +368,7 @@ def test_missing_saved_file_cannot_be_success(setup):
 def test_old_external_reference_is_detected_after_native_save(setup):
     app, path, output = setup
     source = app.ActiveDoc.parts[0].path
-    app.GetDocumentDependencies2 = lambda *_: [source.name, str(source)]
+    app.GetDocumentDependencies2 = lambda *_: [source.stem, str(source)]
     result = bridge.clone(app, path, output)
     assert not result["ok"]
     assert result["failed"]["stage"] == "saved_reference_isolation"
@@ -475,8 +504,9 @@ def test_clone_through_vtable_contract_preserves_all_file_checks(setup, monkeypa
         return tuple(0 for _ in files)
 
     extension.SavePackAndGo = save
-    app.GetDocumentDependencies2 = lambda *_: [
-        value for name in package.GetDocumentSaveToNames()[0][1:] for value in (Path(name).name, name)
+    dependencies = app.GetDocumentDependencies2
+    app.GetDocumentDependencies2 = lambda document, *flags: dependencies(document, *flags) if document == str(path) else [
+        value for name in package.GetDocumentSaveToNames()[0][1:] for value in (Path(name).stem, name)
     ]
     monkeypatch.setattr(bridge, "_pack_objects", lambda *_: (extension, package, True))
     result = bridge.clone(app, path, output)

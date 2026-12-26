@@ -157,6 +157,7 @@ class Manager:
         if self.reject:
             return None
         feature = Feature("Created" + str(len(self.created)), self.model)
+        feature.GetDefinition = lambda: definition
         self.model.features.append(feature)
         return feature
 
@@ -328,6 +329,11 @@ class Model:
         pass
 
 
+# Names as SOLIDWORKS 2026 lists them for its two metric thread profiles.
+THREAD_SIZES = ("M1.2x0.25", "M3x0.5", "M4x0.7", "M5x0.8", "M6x1.0", "M7x1.0", "M8x1.0", "M8x1.25", "M10x1.5",
+                "M12x1.75", "M14x2.0")
+
+
 class Session:
     def __init__(self):
         self.model = Model()
@@ -339,6 +345,7 @@ class Session:
         self.material_folder_writes = []
         self.material_refreshes = 0
         self.app = SimpleNamespace(GetMaterialDatabases=self.refresh_materials,
+            GetConfigurationNames=lambda path: THREAD_SIZES if path in ("Metric Tap", "Metric Die") else None,
             GetUserPreferenceStringValue=lambda preference: self.material_folders,
             SetUserPreferenceStringValue=self.set_material_folders)
 
@@ -904,6 +911,44 @@ def test_thread_accepts_standard_start_diameters(session, size, diameter, intern
     session.model.bodies[1].edges = []
     result = f.add_thread(session, size, 0, 0, 0, 10, internal=internal)
     assert result["start_diameter_mm"] == pytest.approx(diameter)
+
+
+@pytest.mark.parametrize("size", ["M6x1.0", "M6x1", "M6 x 1.0", "M 6X1.00", "M6.0\u00d71"])
+def test_thread_size_gets_the_name_the_installed_profile_uses(session, size):
+    session.model.bodies[0].edges = [Edge(center=(0, 0, 0), diameter=.005)]
+    session.model.bodies[1].edges = []
+    result = f.add_thread(session, size, 0, 0, 0, 10, internal=True)
+    # SOLIDWORKS cuts its smallest thread, M1.2x0.25, for a name that is not in its list.
+    assert session.model.FeatureManager.created[-1].Size == result["size"] == "M6x1.0"
+    assert result["pitch_mm"] == 1 and result["nominal_diameter_mm"] == 6
+
+
+def test_thread_refuses_a_size_the_installed_profile_lacks(session):
+    session.model.bodies[0].edges = [Edge(center=(0, 0, 0), diameter=.0061)]
+    session.model.bodies[1].edges = []
+    with pytest.raises(CadError) as caught:
+        f.add_thread(session, "M7x0.9", 0, 0, 0, 10, internal=True)
+    assert caught.value.code == "INVALID_THREAD_SIZE"
+    assert caught.value.details["closest_sizes"][0] == "M7x1.0"
+    assert not session.model.FeatureManager.created
+
+
+def test_thread_cut_in_another_size_is_removed_again(session, monkeypatch):
+    session.model.bodies[0].edges = [Edge(center=(0, 0, 0), diameter=.005)]
+    session.model.bodies[1].edges = []
+    monkeypatch.setattr(session.app, "GetConfigurationNames", lambda path: None)
+    manager = session.model.FeatureManager
+    create = manager.CreateFeature
+
+    def another_size(definition):
+        assert definition.Size == "M6x1.0"  # The usual spelling when the list cannot be read.
+        definition.Size = "M1.2x0.25"
+        return create(definition)
+    monkeypatch.setattr(manager, "CreateFeature", another_size)
+    before = list(session.model.features)
+    with pytest.raises(CadError) as caught:
+        f.add_thread(session, "M6x1", 0, 0, 0, 10, internal=True)
+    assert caught.value.code == "INVALID_THREAD_SIZE" and session.model.features == before
 
 
 @pytest.mark.parametrize("diameter,internal", [(4.5, True), (6.0, True), (5.6, False), (6.1, False)])

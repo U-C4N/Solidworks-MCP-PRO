@@ -619,6 +619,38 @@ def test_native_open_defaults_to_observation_and_retains_file_identity(cad, tmp_
     assert session._model is app.ActiveDoc and session._model is not original
 
 
+@pytest.mark.parametrize('opener, name, kind', [(d.open_part, 'used.sldprt', 1), (d.open_assembly, 'uses.sldasm', 2)])
+def test_opening_a_loaded_document_makes_it_the_active_one(cad, tmp_path, opener, name, kind):
+    session, app, original = cad
+    source = tmp_path / name
+    source.write_bytes(b'fixture')
+    loaded = Document(app, name, kind, str(source.resolve()))
+    loaded.Visible = True
+    app.documents.insert(0, loaded)
+    # SOLIDWORKS returns a document that is already loaded and leaves the other one active.
+    app.open_result = (loaded, 0, 0)
+    assert app.ActiveDoc is original
+    result = opener(session, str(source))
+    assert app.ActiveDoc is loaded and session._model is loaded
+    assert ('activate', name) in app.events and result['document']['opened_by_session'] is False
+    app.events.clear()
+    opener(session, str(source))
+    assert not [event for event in app.events if event[0] == 'activate']
+
+
+def test_open_fails_when_the_loaded_document_cannot_become_active(cad, tmp_path):
+    session, app, original = cad
+    source = tmp_path / 'used.sldprt'
+    source.write_bytes(b'fixture')
+    loaded = Document(app, 'used.sldprt', 1, str(source.resolve()))
+    app.documents.insert(0, loaded)
+    app.open_result, app.activate_result = (loaded, 0, 0), original
+    with pytest.raises(CadError) as caught:
+        d.open_part(session, str(source), allow_edit=True)
+    assert caught.value.code == 'DOCUMENT_ACTIVATION_FAILED'
+    assert session._model is original and session.rights(loaded)['editable'] is False
+
+
 def test_wrong_native_file_type_is_rejected_before_open(cad, tmp_path):
     session, app, original = cad
     path = tmp_path / 'assembly.sldasm'
@@ -1373,6 +1405,7 @@ class HiddenComponent(Document):
 
     @property
     def Visible(self):
+        self._live()
         return self._shown
 
     @Visible.setter
@@ -1390,7 +1423,8 @@ def test_close_of_a_component_leaves_the_assembly_and_its_hidden_parts_alone(cad
     # SOLIDWORKS may spell a component's path in another case, which only Windows ignores.
     spell = str.upper if os.name == 'nt' else str
     assembly.GetComponents = lambda top_only: tuple(
-        SimpleNamespace(GetPathName=lambda path=part.path: spell(path)) for part in parts)
+        SimpleNamespace(GetPathName=lambda path=part.path: spell(path), GetModelDoc2=lambda part=part: part)
+        for part in parts)
     app.documents = [assembly, *parts, foreign]
     target = app.ActiveDoc = session._model = parts[0]
     target.dirty = False
@@ -1405,6 +1439,230 @@ def test_close_of_a_component_leaves_the_assembly_and_its_hidden_parts_alone(cad
     assert result['discarded_unsaved_changes'] is False
     assert all(part.visible_writes == [] for part in parts)
     assert foreign.visible_writes == [True, False]
+
+
+def use(assembly, *documents, loaded=True):
+    # A suppressed or lightweight component has a path and no model.
+    assembly.GetComponents = lambda top_only: tuple(
+        SimpleNamespace(GetPathName=lambda path=document.path: path,
+                        GetModelDoc2=lambda document=document: document if loaded else None) for document in documents)
+
+
+def show(drawing, *documents):
+    # The first view of a sheet is the sheet itself.
+    views = [SimpleNamespace(ReferencedDocument=document) for document in (None, *documents)]
+    drawing.GetViews = lambda: (tuple(views),)
+
+
+def held(app):
+    """Paths of the documents that the open assemblies and drawings of a fake SOLIDWORKS keep loaded."""
+    paths, pending = set(), [document for document in app.documents if document.Visible]
+    while pending:
+        document = pending.pop()
+        models = ([component.GetModelDoc2() for component in document.GetComponents(False)] if document.kind == 2 else
+                  [view.ReferencedDocument for sheet in document.GetViews() for view in sheet] if document.kind == 3 else [])
+        for model in models:
+            if model is not None and model.path not in paths:
+                paths.add(model.path)
+                pending.append(model)
+    return paths
+
+
+@pytest.fixture
+def two_assemblies(cad, tmp_path):
+    """Top uses Part0 and Sub with Part1 and Part2; Other, open as well, uses Part2; Foreign belongs to neither."""
+    session, app, source = cad
+    parts = [HiddenComponent(app, f'Part{i}', path=tmp_path / f'part{i}.sldprt') for i in range(3)]
+    sub = HiddenComponent(app, 'Sub', kind=2, path=tmp_path / 'sub.sldasm')
+    foreign = HiddenComponent(app, 'Foreign', path=tmp_path / 'foreign.sldprt')
+    top, other = (Document(app, name, kind=2, path=tmp_path / f'{name}.sldasm') for name in ('Top', 'Other'))
+    use(top, *parts, sub)
+    use(sub, *parts[1:])
+    use(other, parts[2])
+    for document in (top, other):
+        document.Visible, document.dirty = True, False
+    for document in (*parts, sub, foreign):
+        document.dirty = False
+    app.documents = [top, other, *parts, sub, foreign]
+
+    def close(title):
+        # Like SOLIDWORKS: hidden documents that no open assembly or drawing holds close along.
+        app.events.append(('close', title))
+        target = next(document for document in app.documents if document.title == title)
+        if isinstance(target, HiddenComponent):
+            target._shown = False
+        else:
+            target.Visible = False
+        used = held(app)
+        for document in [document for document in app.documents if not document.Visible and document.path not in used]:
+            app.documents.remove(document)
+            document.closed = True
+        app.ActiveDoc = app.documents[0] if app.documents else None
+    app.CloseDoc = close
+    app.ActiveDoc = session._model = top
+    session._documents_rights.clear()
+    session.remember(top, opened=True)
+    session.remember(parts[0], editable=True, opened=True)
+    return session, app, SimpleNamespace(top=top, other=other, parts=parts, sub=sub, foreign=foreign)
+
+
+def test_closing_an_assembly_releases_the_hidden_parts_that_only_it_uses(two_assemblies):
+    session, app, docs = two_assemblies
+    result = d.close_part(session)
+    assert result['ok'] is True and result['still_referenced'] is False
+    assert app.documents == [docs.other, docs.parts[2], docs.foreign]
+    # Showing a part opens a window, so only the document that needs protection is shown.
+    assert all(document.visible_writes == [] for document in (*docs.parts, docs.sub))
+    assert docs.foreign.visible_writes == [True, False]
+    assert session._documents_rights == []
+
+
+@pytest.mark.parametrize('created, save', [(False, False), (True, False), (False, True)])
+def test_closing_an_assembly_asks_before_it_drops_changes_of_its_parts(two_assemblies, monkeypatch, created, save):
+    session, app, docs = two_assemblies
+    session.remember(docs.top, editable=True)
+    if created:  # The user may have edited a part that the server made.
+        session.remember(docs.parts[1], editable=True, created=True)
+    monkeypatch.setattr(d, '_save_native', lambda *args, **options: app.events.append('save'))
+    docs.parts[1].dirty = docs.parts[2].dirty = True  # Other keeps Part2, so nothing is lost there.
+    before = list(app.documents)
+    with pytest.raises(CadError) as caught:
+        d.close_part(session, save=save)
+    assert caught.value.code == 'UNSAVED_CHANGES_PRESENT' and caught.value.details['documents'] == ['Part1']
+    assert caught.value.details['mutation_started'] is False
+    assert app.documents == before and not app.events and docs.foreign.visible_writes == []
+    result = d.close_part(session, discard_changes=True)
+    assert result['discarded_unsaved_changes'] is True and result['discarded_documents'] == ['Part1']
+    assert docs.top.closed and docs.parts[1].closed and not docs.parts[2].closed
+
+
+@pytest.mark.parametrize('created', [False, True])
+def test_a_changed_document_names_its_changed_parts_before_anything_is_dropped(two_assemblies, created):
+    session, app, docs = two_assemblies
+    session.remember(docs.top, editable=True, created=created)
+    docs.top.dirty = docs.parts[1].dirty = True
+    with pytest.raises(CadError) as caught:
+        d.close_part(session)
+    assert caught.value.code == 'UNSAVED_CHANGES_PRESENT' and caught.value.details['documents'] == ['Part1']
+    assert 'Part1' in caught.value.message and ("'Top' has unsaved" in caught.value.message) is not created
+    assert not app.events and not docs.top.closed
+
+
+@pytest.mark.parametrize('owner', ['Top', 'Sub'])
+def test_changes_of_a_virtual_part_belong_to_its_assembly(two_assemblies, tmp_path, monkeypatch, owner):
+    session, app, docs = two_assemblies
+    session.remember(docs.top, editable=True)
+    monkeypatch.setattr(d, '_save_native', lambda model, *args, **options: app.events.append(f'save {model.title}'))
+    # SOLIDWORKS keeps such a part in a temporary folder, stores it in the assembly file and marks both as changed.
+    virtual = HiddenComponent(app, f'Pin^{owner}', path=tmp_path / 'VC~~' / owner / f'Pin^{owner}.SLDPRT')
+    assembly = docs.top if owner == 'Top' else docs.sub
+    use(docs.top, *docs.parts, docs.sub, virtual)
+    app.documents.append(virtual)
+    assembly.dirty = True
+    assert virtual.dirty
+    if owner == 'Top':
+        assert 'discarded_documents' not in d.close_part(session, save=True) and 'save Top' in app.events
+        assert virtual.closed
+    else:
+        with pytest.raises(CadError) as caught:
+            d.close_part(session, save=True)
+        assert caught.value.details['documents'] == ['Sub'] and not app.events
+
+
+def test_an_assembly_shown_by_an_open_drawing_keeps_its_parts(two_assemblies, tmp_path):
+    session, app, docs = two_assemblies
+    drawing = Document(app, 'Sheet', kind=3, path=tmp_path / 'sheet.slddrw')
+    drawing.Visible, drawing.dirty = True, False
+    show(drawing, docs.top)
+    app.documents.append(drawing)
+    docs.parts[1].dirty = True
+    result = d.close_part(session)
+    assert result['still_referenced'] is True and result['discarded_unsaved_changes'] is False
+    assert 'discarded_documents' not in result
+    assert not any(document.closed for document in (docs.top, *docs.parts, docs.sub))
+    assert all(document.visible_writes == [] for document in (*docs.parts, docs.sub))
+    assert session.rights(docs.parts[0])['editable'] is True
+
+
+def test_a_component_without_its_model_keeps_no_part_loaded(two_assemblies):
+    session, app, docs = two_assemblies
+    use(docs.other, docs.parts[2], loaded=False)
+    docs.parts[2].dirty = True
+    with pytest.raises(CadError) as caught:
+        d.close_part(session)
+    assert caught.value.details['documents'] == ['Part2']
+    assert d.close_part(session, discard_changes=True)['discarded_documents'] == ['Part2']
+    assert app.documents == [docs.other, docs.foreign]
+
+
+def test_an_open_drawing_keeps_the_documents_it_shows(two_assemblies, tmp_path):
+    session, app, docs = two_assemblies
+    drawing = Document(app, 'Sheet', kind=3, path=tmp_path / 'sheet.slddrw')
+    drawing.Visible, drawing.dirty = True, False
+    show(drawing, docs.parts[0], docs.sub)
+    app.documents.append(drawing)
+    for part in docs.parts:
+        part.dirty = True
+    result = d.close_part(session)
+    assert result['ok'] is True and result['discarded_unsaved_changes'] is False and 'discarded_documents' not in result
+    assert not any(document.closed for document in (*docs.parts, docs.sub))
+    assert all(document.visible_writes == [] for document in (*docs.parts, docs.sub))
+    assert session.rights(docs.parts[0])['editable'] is True
+    app.ActiveDoc = session._model = drawing
+    session.remember(drawing, opened=True)
+    with pytest.raises(CadError) as caught:
+        d.close_part(session)
+    assert caught.value.details['documents'] == ['Part0', 'Part1']
+    assert d.close_part(session, discard_changes=True)['discarded_documents'] == ['Part0', 'Part1']
+    assert app.documents == [docs.other, docs.parts[2], docs.foreign]
+
+
+def test_a_part_shown_by_an_open_drawing_closes_its_window_only(two_assemblies, tmp_path):
+    session, app, docs = two_assemblies
+    drawing = Document(app, 'Sheet', kind=3, path=tmp_path / 'sheet.slddrw')
+    part = Document(app, 'Alone', path=tmp_path / 'alone.sldprt')
+    drawing.Visible = part.Visible = True
+    drawing.dirty = part.dirty = False
+    show(drawing, part)
+    app.documents += [drawing, part]
+    app.ActiveDoc = session._model = part
+    session.remember(part, opened=True)
+    assert d.close_part(session)['still_referenced'] is True and not part.closed
+
+
+def test_a_failed_close_leaves_the_assembly_with_its_rights(two_assemblies, monkeypatch):
+    session, app, docs = two_assemblies
+    forget = session.forget
+
+    def fail(document):
+        if document is docs.parts[0]:
+            raise RuntimeError('native identity failure')
+        forget(document)
+    monkeypatch.setattr(session, 'forget', fail)
+    with pytest.raises(RuntimeError, match='identity'):
+        d.close_part(session)
+    assert ('close', 'Top') not in app.events and session.rights(docs.top)['opened'] is True
+    assert session.rights(docs.parts[0])['editable'] is True
+
+
+def test_a_part_that_only_an_assembly_held_is_opened_by_the_session(two_assemblies):
+    session, app, docs = two_assemblies
+    part = docs.parts[1]
+    Path(part.path).write_bytes(b'fixture')
+    app.open_result = (part, 0, 0)
+
+    def activate(title, *rest):
+        part._shown, app.ActiveDoc = True, part
+        return part, 0
+    app.ActivateDoc3 = activate
+    result = d.open_part(session, str(part.path))
+    # Its window is new, so the session may close it again.
+    assert result['document']['opened_by_session'] is True and session._model is part
+
+    def close(title):
+        part._shown, app.ActiveDoc = False, docs.top
+    app.CloseDoc = close
+    assert d.close_part(session)['still_referenced'] is True
 
 
 @pytest.mark.parametrize('writes_target', [False, True])
