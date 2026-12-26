@@ -91,7 +91,19 @@ PRO instances share a cross-process CAD lease, but unrelated SolidWorks automati
 
 The live profile lists a few tools for designing together with the user; every other tool runs through pro_call {tool, arguments} with the same validation, rights, locks and reply as a direct call. Find a tool with pro_tool_help query and read its schema with tools.
 
-The loop is: read the model, make one change, look at it, tell the user what changed. Use pro_context, pro_build, pro_edit and pro_undo when the server lists them; otherwise use the native read and feature tools through pro_call.
+pro_build creates a part in one call. A bracket with four holes and round edges:
+
+```json
+{"new": "part", "steps": [
+  {"id": "plate", "tool": "add_box", "arguments": {"width_mm": 80, "height_mm": 60, "depth_mm": 8, "name": "Plate"}},
+  {"id": "holes", "tool": "add_hole", "arguments": {"diameter_mm": 6, "points_mm": [[10, 10], [70, 10], [10, 50], [70, 50]], "name": "Holes"}},
+  {"id": "round", "tool": "add_fillet", "arguments": {"radius_mm": 4, "name": "Fillet"}}
+]}
+```
+
+All steps are checked before the first one runs, so no dry run is needed. A later step can use the result of an earlier one: `{"$ref": "plate.feature"}` or `{"$ref": "plate.dimensions.depth"}`. Without new the steps go to the active document, which needs edit rights, or document together with allow_edit=true. A failed step stops the build; on_error=rollback then takes back the steps before it (parts only). Saved files stay. Steps that overwrite files, delete dependent features or replace components need pro_run_plan (STEP_NEEDS_PLAN). A build that takes long returns a running operation_id: poll it.
+
+Then work in a loop: pro_context reads the model and what the user selected, pro_edit changes dimensions such as `{"set": {"Plate.depth": 10}}`, and pro_undo takes the last change back, or everything from a checkpoint on. pro_undo after pro_build removes the whole build. Look at the result and tell the user what changed.
 
 pro_capture_view returns the picture itself, at most 1024 px on the long side by default. Pass max_px (256 to 2576) to see fine detail. The full-size PNG stays at path. When the host cannot show images, give the user the local path.
 

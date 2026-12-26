@@ -94,6 +94,11 @@ HINTS: dict[str, str] = {
     "UNDO_UNSUPPORTED_DOCUMENT": "Checkpoints work only in parts, so take this change back with Undo in SOLIDWORKS.",
     "UNDO_NOT_POSSIBLE": "Undo to a later checkpoint, or activate the configuration that the message asks for.",
     "UNDO_NOT_VERIFIED": "Read the model with pro_context and compare it with mismatches before you go on.",
+    "STEP_NOT_ALLOWED": (
+        "Leave this step out: use new to create a document, and open, activate or close documents in separate calls."
+    ),
+    "STEP_NEEDS_PLAN": "Run this step with pro_run_plan, first as a dry run and then with dry_run=false.",
+    "REFERENCE_NOT_FOUND": "Refer to a value that the earlier step returns, or write the name itself.",
     "DRAWING_ISOMETRIC_UNAVAILABLE": (
         "Insert a named view such as front, top or right instead of the isometric view."
     ),
@@ -149,6 +154,8 @@ PRE_MUTATION: frozenset[str] = frozenset(
         "REFERENCING_EQUATIONS_PRESENT",
         "UNDO_UNSUPPORTED_DOCUMENT",
         "UNDO_NOT_POSSIBLE",
+        "STEP_NOT_ALLOWED",
+        "STEP_NEEDS_PLAN",
     }
 )
 

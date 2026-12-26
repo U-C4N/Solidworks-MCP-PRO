@@ -52,7 +52,7 @@ RULES = (
     "Poll a running operation with pro_operation wait_seconds=20, never resubmit it. "
 )
 WORKFLOWS = (
-    "pro_run_plan runs several native steps (dry run first); pro_tool_help finds tools (query) and returns their schemas "
+    "pro_build creates a part, or adds features, in one call; pro_run_plan runs several native steps (dry run first); pro_tool_help finds tools (query) and returns their schemas "
     "(tools). pro_capture_view shows the model. pro_render_job makes a diagnosed preview and final; pro_shot_pack several "
     "formats; pro_validate_design checks explicit requirements; pro_variant_study compares saved-part alternatives. "
     "Fetch one final image with pro_result kind=image. "
@@ -277,8 +277,10 @@ class ProApplication:
                 brief = False
             whole = whole or (spec is None and self.tool_profile == "live")
             asked = name == "pro_run_plan" and arguments.get("result_view") == "summary"
-            if operation_id and (workflow or brief or whole or asked):
-                (self.whole_operations if whole else self.summary_operations).add(operation_id)
+            # A long raw call, such as a build, is polled as it would have been answered.
+            kept = whole or (spec is not None and spec.raw and spec.lock_free is not True)
+            if operation_id and (workflow or brief or kept or asked):
+                (self.whole_operations if kept else self.summary_operations).add(operation_id)
                 retained = {item["operation_id"] for item in self.registry.list_recent()}
                 self.summary_operations.intersection_update(retained)
                 self.whole_operations.intersection_update(retained)

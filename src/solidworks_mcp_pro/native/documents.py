@@ -16,6 +16,8 @@ _SAVE_AS_SILENT, _SAVE_AS_COPY = 1, 2  # swSaveAsOptions_Silent, swSaveAsOptions
 _PROPERTY_TEXT, _PROPERTY_REPLACE = 30, 2  # swCustomInfoText, swCustomPropertyReplaceValue
 _PROPERTY_MISSING = 1  # swCustomInfoGetResult_NotPresent
 MAX_PROPERTIES = 64
+ISOMETRIC_VIEW_ID = 7  # swIsometricView
+SMALL_VIEW_PX = 512
 # Changed for one STL or 3MF export; in the order in which they are restored.
 _STL_PREFERENCES = (
     ("toggle", "swSTLBinaryFormat"), ("toggle", "swSTLDontTranslateToPositive"), ("integer", "swExportStlUnits"),
@@ -519,6 +521,41 @@ def export(session, path, file_format=None, quality="fine", deviation_mm=None, a
     return result
 
 
+def _save_view(model, target, width, height) -> list[int]:
+    """Write the current view to target through a temporary bitmap; returns the size in pixels."""
+    from PIL import Image
+    bitmap = target.parent / (uuid4().hex + ".bmp")
+    try:
+        if not model.SaveBMP(str(bitmap), width, height):
+            raise CadError("SCREENSHOT_CAPTURE_FAILED", "Native viewport capture was refused.")
+        with Image.open(bitmap) as image:
+            image.load()
+            image.convert("RGB").save(target)
+            return list(image.size)
+    finally:
+        if bitmap.is_file():
+            bitmap.unlink()
+
+
+def refresh_view(model, *, frame=False):
+    """Redraw the model; frame also turns the camera to an isometric view of all of it."""
+    if frame:
+        model.ShowNamedView2("", ISOMETRIC_VIEW_ID)
+        model.ViewZoomtofit2()
+    model.GraphicsRedraw2()
+
+
+def small_view(model, path, width=SMALL_VIEW_PX) -> dict:
+    """Save the current view as a small PNG with the proportions of its window; the camera stays."""
+    target = _file(path, ".png")
+    view = binding.wrap(model.ActiveView, "IModelView")
+    across, down = (int(view.FrameWidth), int(view.FrameHeight)) if view is not None else (0, 0)
+    if across <= 0 or down <= 0:
+        raise CadError("SCREENSHOT_CAPTURE_FAILED", "The model has no visible window to capture.")
+    size = _save_view(model, target, width, max(1, round(width * down / across)))
+    return {"path": str(target), "size_px": size}
+
+
 def screenshot(session, path, view="iso", zoom_mm=None, show_planes=False, from_dir=None):
     from ..camera_bridge import _state, _restore, view_rotation, STANDARD_VIEWS, _math_object
     model, app = session._require_model(), session._ensure()
@@ -535,7 +572,7 @@ def screenshot(session, path, view="iso", zoom_mm=None, show_planes=False, from_
     snapshot = _state(model)
     extension = binding.wrap(model.Extension, "IModelDocExtension")
     option = binding.constant("swDetailingNoOptionSpecified")
-    flags, image_file, result, failure = [], target.parent / (uuid4().hex + ".bmp"), None, None
+    flags, result, failure = [], None, None
     try:
         for name in ("swDisplayPlanes", "swDisplayAxes"):
             key = binding.constant(name)
@@ -555,13 +592,7 @@ def screenshot(session, path, view="iso", zoom_mm=None, show_planes=False, from_
         native_view = binding.wrap(model.ActiveView, "IModelView")
         width = max(64, min(2048, int(native_view.FrameWidth)))
         height = max(64, min(2048, int(native_view.FrameHeight)))
-        if not model.SaveBMP(str(image_file), width, height):
-            raise CadError("SCREENSHOT_CAPTURE_FAILED", "Native viewport capture was refused.")
-        from PIL import Image
-        with Image.open(image_file) as image:
-            image.load()
-            image.convert("RGB").save(target)
-            size = list(image.size)
+        size = _save_view(model, target, width, height)
         result = {"ok": True, **_evidence(target), "size_px": size, "kind": "native_viewport_not_photorealistic_render"}
     except Exception as exc:
         failure = exc
@@ -571,17 +602,12 @@ def screenshot(session, path, view="iso", zoom_mm=None, show_planes=False, from_
             extension.SetUserPreferenceToggle(key, option, value)
             if bool(extension.GetUserPreferenceToggle(key, option)) != value:
                 restored["verified"] = False
-        if image_file.is_file() and image_file.parent == target.parent:
-            image_file.unlink()
         if not restored.get("verified"):
             raise CadError("VIEW_RESTORATION_FAILED", "Viewport state restoration could not be verified.",
                            restoration=restored, outcome_may_be_indeterminate=True)
     if failure:
         raise failure
     return result
-
-
-ISOMETRIC_VIEW_ID = 7  # swIsometricView
 
 
 def _standard_view_like(names, orientation_of, target):

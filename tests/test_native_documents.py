@@ -500,6 +500,20 @@ def test_screenshot_sets_plane_display_through_the_document_extension(cad, tmp_p
     assert {option for _, option, _ in calls} == {'swDetailingNoOptionSpecified'}
 
 
+def test_a_small_view_keeps_the_proportions_of_the_window_and_leaves_no_bitmap(live_part, tmp_path):
+    part = live_part.part
+    part.ActiveView.FrameWidth, part.ActiveView.FrameHeight = 1000, 750
+    result = d.small_view(part, str(tmp_path / 'small.png'))
+    assert result['size_px'] == [512, 384] and part.views == []
+    part.SaveBMP = lambda *args: False
+    with pytest.raises(CadError, match='refused'):
+        d.small_view(part, str(tmp_path / 'other.png'))
+    part.ActiveView.FrameWidth = 0
+    with pytest.raises(CadError, match='no visible window'):
+        d.small_view(part, str(tmp_path / 'other.png'))
+    assert [path.name for path in tmp_path.iterdir()] == ['small.png']
+
+
 @pytest.mark.parametrize('path', ['', None, '\x00', '\\\\server\\part.sldprt'])
 def test_invalid_or_network_file_path_is_rejected_without_creation(path):
     with pytest.raises(CadError) as caught:

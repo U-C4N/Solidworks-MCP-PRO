@@ -396,13 +396,19 @@ async def test_plan_summary_is_short_and_a_retry_may_change_the_view(tmp_path, m
 
 # Profiles
 
-@pytest.mark.parametrize("profile, names", [("compact", COMPACT_TOOLS), ("live", LIVE_TOOLS)])
-async def test_published_list_equals_its_literal(tmp_path, monkeypatch, profile, names):
+LIVE_090 = {"pro_context", "pro_build", "pro_edit", "pro_undo", "pro_capture_view", "pro_doctor", "pro_settings",
+            "pro_tool_help", "pro_call", "pro_operation", "pro_result"}
+COMPACT_090 = {*COMPACT_080, "pro_doctor", "pro_settings", "pro_context", "pro_edit", "pro_undo", "pro_build",
+               "pro_capture_view"} - {"pro_connection_doctor"}
+
+
+@pytest.mark.parametrize("profile, names, limit", [("compact", COMPACT_090, 20000), ("live", LIVE_090, 9000)])
+async def test_published_list_equals_its_literal(tmp_path, monkeypatch, profile, names, limit):
     app = await make_app(tmp_path, monkeypatch, profile)
     assert {tool.name for tool in await listed(app)} == names
     assert (await app.call("pro_connection_doctor", {})).structuredContent["tools"]["comparison"] == "match"
-    if profile == "live":
-        assert size(await listed(app)) <= 9000
+    assert names == (COMPACT_TOOLS if profile == "compact" else LIVE_TOOLS)
+    assert size(await listed(app)) <= limit
 
 
 def test_pro_call_is_published_only_in_live(catalog):
@@ -429,6 +435,14 @@ async def test_pro_call_runs_a_native_tool_whole(tmp_path, monkeypatch, profile)
     assert "details_uri" not in data
     polled = (await app.call("pro_operation", {"operation_id": data["operation_id"]})).structuredContent
     assert polled["faces"] == data["faces"]
+
+
+def test_the_live_guide_shows_the_bracket_and_the_loop(catalog):
+    text = publish.guide_topics()["live"]
+    arguments = json.loads(text.split("```json")[1].split("```")[0])
+    catalog._validators["pro_build"].validate(arguments)
+    assert [step["tool"] for step in arguments["steps"]] == ["add_box", "add_hole", "add_fillet"]
+    assert text.index("pro_context reads") < text.index("pro_edit changes") < text.index("pro_undo takes")
 
 
 async def test_pro_call_checks_the_target_like_a_direct_call(tmp_path, monkeypatch):

@@ -660,6 +660,58 @@ def edit(session, set, document=None, allow_edit=False, dry_run=False) -> dict:
             "volume_mm3": topology._rounded(volume), "bounds_mm": bounds, "checkpoint": checkpoint}
 
 
+# pro_build
+
+def adopt(session, document=None, allow_edit=False, undoable=False) -> dict:
+    """Make the active document the target of a build, if it may be edited; undoable refuses an assembly."""
+    with _before_any_write():
+        model = _active(session) if document is None else _target(session, document)
+        if model is None:
+            raise CadError("NO_ACTIVE_DOCUMENT", "An active part or assembly is required.")
+        kind = int(model.GetType())
+        if kind not in (1, 2):
+            raise CadError("MODEL_REQUIRED", "Features are built in a part or an assembly.")
+        if undoable and kind != 1:
+            raise CadError("UNDO_UNSUPPORTED_DOCUMENT", "Checkpoints work only in parts, so an assembly cannot be "
+                           "rolled back.")
+        adopting = _authorize(session, model, document, allow_edit)
+        if document is None:
+            session._require_model()
+        elif not same_object(session._model, model):
+            session._model, session._topology_cache = model, {}
+        if adopting:
+            session.remember(model, editable=True)
+        return {"ok": True, "title": str(model.GetTitle()), "type": "part" if kind == 1 else "assembly",
+                "created": bool(session.rights(model)["created"])}
+
+
+def show(session, frame=False, path=None) -> dict:
+    """Redraw the target, framed as a whole when asked, and save a small picture of that view to path."""
+    from . import documents
+
+    model = session._require_model()
+    documents.refresh_view(model, frame=frame)
+    return {"ok": True, **({} if path is None else documents.small_view(model, path))}
+
+
+def measured(session) -> dict:
+    """Title, volume, mass and bounds of the target; None for what a model without a solid does not have."""
+    from ..design_validation import DesignValidationError, _Reader
+
+    model = session._require_model()
+    try:
+        mass = _Reader(model).mass()
+    except DesignValidationError:
+        mass = {}
+    try:
+        bounds = _bounds(model)
+    except CadError:
+        bounds = None
+    return {"ok": True, "title": str(model.GetTitle()), "result": {
+        "volume_mm3": topology._rounded(mass.get("volume_mm3")), "mass_kg": topology._rounded(mass.get("mass_kg")),
+        "bounds_mm": bounds}}
+
+
 # pro_undo
 
 def _diverged(message):

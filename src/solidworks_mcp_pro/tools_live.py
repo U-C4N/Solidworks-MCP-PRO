@@ -1,6 +1,7 @@
 """PRO tools for working on the open model together with the user."""
 from __future__ import annotations
 
+from .build import MAX_STEPS, run_build
 from .fast_tools import REQUEST, STRING, object_schema
 from .native.errors import CadError
 from .native.live import DEFAULT_SECTIONS, MAX_DIMENSIONS, SECTIONS, requested
@@ -8,6 +9,7 @@ from .tool_registry import CHANGES, READS, pro_tool
 
 
 DOCUMENT = {**STRING, "description": "Path of the active document, or its window title while it was never saved."}
+ALLOW_EDIT = {"type": "boolean", "default": False, "description": "Adopt the active document when document names it."}
 DRY_RUN = {"type": "boolean", "default": False}
 
 
@@ -38,6 +40,30 @@ async def pro_context(app, args):
 
 
 @pro_tool(
+    "pro_build",
+    "Create a part (new) or add features to the open model: up to 64 native tools in one call, no dry run needed. "
+    'A string argument can use an earlier result: {"$ref": "plate.feature"} or {"$ref": "plate.dimensions.depth"}. '
+    "Returns measurements, a small picture and a checkpoint for pro_undo.",
+    object_schema({
+        "steps": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS, "items": object_schema({
+            "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,32}$"},
+            "tool": STRING, "arguments": {"type": "object"}}, ("tool", "arguments"))},
+        "new": {"type": "string", "enum": ["part", "assembly"]},
+        "document": DOCUMENT,
+        "allow_edit": ALLOW_EDIT,
+        "on_error": {"type": "string", "enum": ["keep", "rollback"], "default": "keep",
+                     "description": "Keep the finished steps, or take all of them back (parts only)."},
+        "dry_run": DRY_RUN,
+        "preview": {"type": "string", "enum": ["small", "none"], "default": "small"},
+        "request_id": REQUEST,
+    }, ("steps",)),
+    annotations=CHANGES, lock_free=lambda args: args.get("dry_run") is True, raw=True,
+)
+async def pro_build(app, args):
+    return await run_build(app, args)
+
+
+@pro_tool(
     "pro_edit",
     "Change dimensions of the open model with one rebuild; if one fails, all keep their old values. Keys: exact name "
     "(D1@Plate), feature.role (Plate.depth) or selected.role for the selected face, edge or feature. Values in mm or "
@@ -46,8 +72,7 @@ async def pro_context(app, args):
         "set": {"type": "object", "maxProperties": MAX_DIMENSIONS,
                 "additionalProperties": {"type": "number"}},
         "document": DOCUMENT,
-        "allow_edit": {"type": "boolean", "default": False,
-                       "description": "Adopt the active document when document names it."},
+        "allow_edit": ALLOW_EDIT,
         "dry_run": DRY_RUN, "request_id": REQUEST,
     }, ("set",)),
     annotations=CHANGES, raw=True,

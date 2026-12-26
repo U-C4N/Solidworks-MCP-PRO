@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from solidworks_mcp_pro.native import dialogs
+from solidworks_mcp_pro.native.errors import CadError
 from solidworks_mcp_pro.native.session import NativeSession
 
 
@@ -176,7 +177,8 @@ class FakePart:
         self.kind, self.title, self.path, self.configuration = 1, "Parça1", "", "Default"
         self.sketches, self.stamp, self.rebuild_ok, self.break_on_rebuild = 0, 0, True, None
         self.read_only = False
-        self.ActiveView = SimpleNamespace(EnableGraphicsUpdate=True)
+        self.ActiveView = SimpleNamespace(EnableGraphicsUpdate=True, FrameWidth=1600, FrameHeight=900)
+        self.views, self.pictures = [], []
         self.FeatureManager = SimpleNamespace(EnableFeatureTree=True)
         self.SelectionManager = FakeSelection()
         self.Extension = self
@@ -289,6 +291,21 @@ class FakePart:
     def GetEquationMgr(self):
         return SimpleNamespace(GetCount=lambda: len(self.equations), Equation=lambda index: self.equations[index])
 
+    def ShowNamedView2(self, name, view):
+        self.views.append(("ShowNamedView2", name, view))
+
+    def ViewZoomtofit2(self):
+        self.views.append("ViewZoomtofit2")
+
+    def GraphicsRedraw2(self):
+        self.views.append("GraphicsRedraw2")
+
+    def SaveBMP(self, path, width, height):
+        from PIL import Image
+        self.pictures.append((width, height))
+        Image.new("RGB", (width, height), "navy").save(path)
+        return True
+
     # IModelDocExtension
     def StartRecordingUndoObject(self):
         pass
@@ -337,7 +354,7 @@ class LivePlate:
             feature = self.part.add(name, "Extrusion", dimensions=[("D1", .008)],
                                     sketch_dimensions=[("width", .08), ("height", .06)])
             sketch = feature.subs[0].name
-            return {"ok": True, "feature": name, "dimensions": {
+            return {"ok": True, "feature": name, "mass_properties": {"volume_mm3": self.part.volume * 1e9}, "dimensions": {
                 "depth": f"D1@{name}", "width": f"width@{sketch}", "height": f"height@{sketch}"}}
         return self.run("add_box", build)
 
@@ -356,6 +373,11 @@ class LivePlate:
                           sketched=False)
             return {"ok": True, "feature": name}
         return self.run("add_fillet", build)
+
+    def broken(self):
+        def build():
+            raise CadError("CHAMFER_FAILED", "Too large.")
+        return self.run("add_chamfer", build)
 
     def select(self, kind, entity, component=None):
         self.part.SelectionManager.items.append((kind, entity, component))

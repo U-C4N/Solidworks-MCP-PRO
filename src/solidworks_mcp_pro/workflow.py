@@ -178,6 +178,37 @@ class WorkflowEngine:
     def _is_plan_tool(name: str) -> bool:
         return name in _SAFE_TOOLS or not (name.lower().startswith("pro_") or _CODE_TOOL.search(name))
 
+    def check_step(self, index: int, name: str, arguments: dict) -> dict:
+        """The normalized arguments of step index (from 1), or PlanRejected; makes no call."""
+        pointer = ("steps", index - 1)
+        if not self._is_plan_tool(name):
+            raise PlanRejected(f"Step {index}: recursive or code-execution tool is not permitted",
+                               _pointer(*pointer, "tool"))
+        if name not in self._validators:
+            raise PlanRejected(f"Step {index}: unknown tool {name!r}", _pointer(*pointer, "tool"))
+        try:
+            arguments = normalize_args(name, arguments)
+        except ValueError as exc:
+            raise PlanRejected(str(exc), _pointer(*pointer, "arguments")) from exc
+        error = next(self._validators[name].iter_errors(arguments), None)
+        if error is not None:
+            location = "/".join(str(part) for part in error.absolute_path) or "arguments"
+            raise PlanRejected(f"Step {index} ({name}), {location}: {error.message[:500]}",
+                               _pointer(*pointer, "arguments", *error.absolute_path))
+        return arguments
+
+    async def run_call(self, name: str, arguments: dict) -> dict:
+        """One native call with its result checked; an exception becomes a failed response."""
+        try:
+            response = await self._invoke(name, deepcopy(arguments))
+            if type(response) is not dict:
+                raise TypeError("Tool invocation must return a dict")
+            response = validate_result(response)
+            _json_bytes(response)
+            return response
+        except Exception as exc:
+            return _exception_response(exc)
+
     def _validate(self, steps: list[dict], request_id: str, dry_run: bool) -> bytes:
         if type(request_id) is not str or not _REQUEST_ID.fullmatch(request_id):
             raise PlanRejected("request_id must be 1..128 letters, digits, dots, colons, underscores or hyphens",
@@ -198,21 +229,7 @@ class WorkflowEngine:
             if type(name) is not str or type(arguments) is not dict:
                 raise PlanRejected(f"Step {index}: tool must be a string and arguments an object",
                                    _pointer(*pointer))
-            if not self._is_plan_tool(name):
-                raise PlanRejected(f"Step {index}: recursive or code-execution tool is not permitted",
-                                   _pointer(*pointer, "tool"))
-            if name not in self._validators:
-                raise PlanRejected(f"Step {index}: unknown tool {name!r}", _pointer(*pointer, "tool"))
-            try:
-                arguments = normalize_args(name, arguments)
-            except ValueError as exc:
-                raise PlanRejected(str(exc), _pointer(*pointer, "arguments")) from exc
-            error = next(self._validators[name].iter_errors(arguments), None)
-            if error is not None:
-                location = "/".join(str(part) for part in error.absolute_path) or "arguments"
-                raise PlanRejected(f"Step {index} ({name}), {location}: {error.message[:500]}",
-                                   _pointer(*pointer, "arguments", *error.absolute_path))
-            normalized_steps.append({"tool": name, "arguments": arguments})
+            normalized_steps.append({"tool": name, "arguments": self.check_step(index, name, arguments)})
         payload = _json_bytes(normalized_steps)
         if len(payload) > MAX_PAYLOAD_BYTES:
             raise PlanRejected("Normalized plan JSON exceeds 256 KiB", "/steps")
@@ -344,11 +361,7 @@ class WorkflowEngine:
                 record(event="step_started", step=index, tool=name, status="running")
                 result["executed_steps"] = index
                 try:
-                    response = await self._invoke(name, deepcopy(step["arguments"]))
-                    if type(response) is not dict:
-                        raise TypeError("Tool invocation must return a dict")
-                    response = validate_result(response)
-                    _json_bytes(response)
+                    response = await self.run_call(name, step["arguments"])
                 except asyncio.CancelledError:
                     result.update(
                         status="indeterminate", failed_step=index,
@@ -359,8 +372,6 @@ class WorkflowEngine:
                            duration_ms=round((time.monotonic() - started) * 1000, 3))
                     finish(result)
                     raise
-                except Exception as exc:
-                    response = _exception_response(exc)
 
                 success = response.get("ok") is not False and response.get("isError") is not True
                 result["steps"].append({"index": index, "tool": name, "ok": success, "result": deepcopy(response)})
