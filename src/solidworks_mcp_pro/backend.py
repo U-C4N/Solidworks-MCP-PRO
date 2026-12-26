@@ -420,6 +420,10 @@ class NativeBackend:
             return {"state": "unavailable"}
         return report if isinstance(report, dict) else {"state": "unavailable"}
 
+    def probe(self, function):
+        """Queue function(session) on the CAD worker; returns its concurrent Future."""
+        return self.runtime._worker.submit(lambda: function(self.runtime._session))
+
     def close(self) -> None:
         worker = getattr(self.runtime, "_worker", None)
         if worker is not None:

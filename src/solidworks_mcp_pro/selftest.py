@@ -11,9 +11,7 @@ import sys
 import tempfile
 
 from . import __version__
-
-CORE_PACKAGES = ("mcp", "jsonschema", "Pillow")
-WINDOWS_PACKAGES = ("pywin32", "comtypes")
+from .doctor import CORE_PACKAGES, WINDOWS_PACKAGES, read_registry, safe_output, solidworks_registration
 
 
 def _check(name: str, ok: bool, required: bool, detail: str) -> dict:
@@ -68,13 +66,8 @@ def _workspace_writable(workspace: Path | None) -> dict:
 def _solidworks_registered() -> dict:
     if sys.platform != "win32":
         return _check("solidworks_registered", False, False, "not Windows; registry not available")
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"SldWorks.Application\CurVer") as key:
-            value, _kind = winreg.QueryValueEx(key, "")
-    except (ImportError, OSError) as exc:
-        return _check("solidworks_registered", False, False, f"HKCR\\SldWorks.Application\\CurVer not found: {exc}")
-    return _check("solidworks_registered", True, False, str(value))
+    found = solidworks_registration(read_registry, os.path.isfile)
+    return _check("solidworks_registered", found["ok"], False, found["detail"])
 
 
 def _default_app_factory():
@@ -143,6 +136,7 @@ def selftest_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--offline", action="store_true", help="do not attach to a running SOLIDWORKS")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args([] if argv is None else argv)
+    safe_output()
     report = run_selftest(attach=not args.offline)
     if args.json:
         print(json.dumps(report, indent=2))

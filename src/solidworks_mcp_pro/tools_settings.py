@@ -1,10 +1,11 @@
-"""PRO tools for the settings of SOLIDWORKS and of this server."""
+"""PRO tools for settings and for the health of this installation."""
 from __future__ import annotations
 
 import asyncio
 
 from mcp import types
 
+from .doctor import FIXES, FULL, SCOPES as DOCTOR_SCOPES, diagnose_server
 from .fast_tools import STRING, object_schema
 from .native.errors import CadError
 from .native.preference_guard import state_path
@@ -50,3 +51,32 @@ async def pro_settings(app, args):
         return await asyncio.to_thread(run_settings, None, **args, server=server_values(app))
     except CadError as exc:
         return exc.result()
+
+
+@pro_tool(
+    "pro_doctor",
+    "Find what is wrong with this server, SOLIDWORKS or the client setup. Lists only problems, each with its fix; "
+    "never starts SOLIDWORKS or waits for a running call. scope=full adds client files, SOLIDWORKS options and "
+    "templates. fix=safe repairs what needs no decision. For fix_kind=confirm ask the user, then make the call in via.",
+    object_schema({
+        "scope": {"type": "string", "enum": list(DOCTOR_SCOPES), "default": "quick"},
+        "fix": {"type": "string", "enum": list(FIXES), "default": "none"},
+        "only": {"type": "array", "minItems": 1, "maxItems": len(FULL), "items": STRING,
+                 "description": "Run just these check ids."},
+    }),
+    annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True,
+                                      openWorldHint=False),
+    # Never behind a render or a stall: that is when it is needed. It asks SOLIDWORKS only while the worker is idle.
+    lock_free=lambda args: True, raw=True,
+)
+async def pro_doctor(app, args):
+    try:
+        report = await asyncio.to_thread(diagnose_server, app, **args)
+    except CadError as exc:
+        return exc.result()
+    if not report["ok"]:
+        # The failure envelope names the first problem that stops CAD work.
+        first = next(row for row in report["findings"] if row["severity"] == "error")
+        report.update(code="SERVER_BLOCKED", error=first["what"], hint=first["fix"],
+                      mutation_started=bool(report["fixed"]))
+    return report

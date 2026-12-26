@@ -33,7 +33,11 @@ Version 0.8.0. This is the index. Read only the topic you need: `pro_tool_help {
 
 This server owns an independent native CAD automation engine; no other CAD MCP server is needed.
 
-pro_connection_doctor establishes this running server's identity and actual tool profile. The offline --connection-doctor command and the connection_doctor module never establish another client's live connection. --doctor is a dependency check only. Correct a source/package version mismatch by installing, do not hide it. No doctor call launches configured commands or starts CAD.
+When anything does not work, call pro_doctor first. It checks Python, packages, the SOLIDWORKS registration and processes, open dialogs, the CAD worker, the workspace and the active document, and lists only problems. scope=full adds client files, SOLIDWORKS options that stop for a question, default templates, Visualize, language and memory; only=[check ids] runs just those. It never starts SOLIDWORKS and never waits for a running call: such checks are listed in skipped. status is blocked when CAD work cannot run, degraded when it can, else ready.
+
+fix_kind says who may repair a finding. auto_safe: fix=safe does it (restore recorded temporary options, create the workspace folder, write a client snippet to merge). confirm: ask the user, then make the call in via. manual: tell the user the sentence in fix. The command --doctor prints the same report; --live adds the full scope and --json prints JSON.
+
+pro_connection_doctor establishes this running server's identity and actual tool profile. The offline --connection-doctor command and the connection_doctor module never establish another client's live connection. Correct a source/package version mismatch by installing, do not hide it. No doctor call launches configured commands or starts CAD.
 
 get_status attaches to the running SOLIDWORKS without creating a document.
 
@@ -119,7 +123,7 @@ Camera. pro_visualize_camera(document_path, action="inspect") reads the active m
 <!-- topic: settings -->
 # Server settings
 
-Tool profiles, chosen with --tool-profile when the client starts the server: full lists every tool except pro_call and is the default of the bare command; compact lists the workflows; live lists a short set for working on the open model. pro_capabilities and pro_connection_doctor name the profile in use. A profile never blocks a call by name. Changing it means editing the client's own configuration and restarting the server; this server never edits a client file. scripts/configure_clients.py writes snippets to merge.
+Tool profiles, chosen with --tool-profile when the client starts the server: full lists every tool except pro_call and is the default of the bare command; compact lists the workflows; live lists a short set for working on the open model. pro_capabilities and pro_doctor name the profile in use. A profile never blocks a call by name. Changing it means editing the client's own configuration and restarting the server; this server never edits a client file. scripts/configure_clients.py writes snippets to merge.
 
 - --workspace or SW_MCP_PRO_WORKSPACE: folder for outputs, the audit and the operation journal; default Documents/Solidworks-MCP-PRO.
 - SOLIDWORKS_MCP_PRO_STALL_SECONDS: seconds before a running call counts as stalled; default 300.

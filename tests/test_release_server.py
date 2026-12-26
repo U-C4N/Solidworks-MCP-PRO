@@ -64,7 +64,8 @@ async def test_engineering_tools_are_discoverable_in_compact(release_app):
     app, backend = release_app
     names = {tool.name for tool in app.tools}
     assert names == COMPACT_TOOLS
-    assert {"pro_connection_doctor", "pro_validate_design", "pro_variant_study", "pro_shot_pack"} <= names
+    assert "pro_connection_doctor" not in names
+    assert {"pro_doctor", "pro_validate_design", "pro_variant_study", "pro_shot_pack"} <= names
     doctor = await app.call("pro_connection_doctor", {})
     assert doctor.structuredContent["tools"]["comparison"] == "match"
     assert doctor.structuredContent["runtime"]["package_version"] == "0.8.0"

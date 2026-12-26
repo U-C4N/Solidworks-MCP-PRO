@@ -1,3 +1,4 @@
+import io
 import json
 import sys
 from pathlib import Path
@@ -142,3 +143,27 @@ def test_compatibility_doc():
     text = (Path(__file__).parents[1] / "docs" / "compatibility.md").read_text(encoding="utf-8")
     for needle in ("2027", "2026 SP4.1", "--selftest"):
         assert needle in text
+
+
+def test_registration_needs_no_curver_key(tmp_path, monkeypatch):
+    program = tmp_path / "SLDWORKS.exe"
+    program.write_bytes(b"")
+    keys = {r"SldWorks.Application\CLSID": "{1}", r"CLSID\{1}\LocalServer32": str(program),
+            r"CLSID\{1}\ProgID": "SldWorks.Application.34"}
+    monkeypatch.setattr(selftest.sys, "platform", "win32")
+    monkeypatch.setattr(selftest, "read_registry", keys.get)
+    found = _check(selftest.run_selftest(attach=False, workspace=tmp_path), "solidworks_registered")
+    assert found["ok"] and "SldWorks.Application.34" in found["detail"] and found["required"] is False
+    monkeypatch.setattr(selftest, "read_registry", lambda key: None)
+    missing = _check(selftest.run_selftest(attach=False, workspace=tmp_path), "solidworks_registered")
+    assert not missing["ok"] and missing["required"] is False
+
+
+def test_text_survives_a_legacy_code_page(monkeypatch):
+    raw = io.BytesIO()
+    monkeypatch.setattr(selftest.sys, "stdout", io.TextIOWrapper(raw, encoding="cp1254"))
+    monkeypatch.setattr(selftest, "run_selftest", lambda **_: {"ok": True, "version": "x", "generated_at": "t", "checks": [
+        {"name": "workspace_writable", "ok": True, "required": True, "detail": "C:/çalışma_日本"}]})
+    assert selftest.selftest_main([]) == 0
+    sys.stdout.flush()
+    assert "çalışma_\\u65e5\\u672c" in raw.getvalue().decode("cp1254")

@@ -111,3 +111,5 @@ def test_guide_is_current() -> None:
     assert "0.8.0" in guide
     assert "allow_edit" in guide
     assert "v0.7.0" not in guide
+    start = guide.split("<!-- topic: start -->")[1].split("<!-- topic:")[0]
+    assert "pro_doctor" in start and "--doctor" in start

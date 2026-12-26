@@ -108,13 +108,50 @@ def _process_details(pid: int) -> tuple[str | None, int | None]:
         kernel.CloseHandle(handle)
 
 
+def process_elevated(pid: int) -> bool | None:
+    """Whether a process runs as administrator; None when this user may not know."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    security.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
+    security.GetTokenInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD))
+    process = kernel.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not process:
+        return None
+    token = wintypes.HANDLE()
+    try:
+        if not security.OpenProcessToken(process, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            return None
+        elevated, size = wintypes.DWORD(), wintypes.DWORD()
+        read = security.GetTokenInformation(token, 20, ctypes.byref(elevated),  # TokenElevation
+                                            ctypes.sizeof(elevated), ctypes.byref(size))
+        return bool(elevated.value) if read else None
+    finally:
+        if token:
+            kernel.CloseHandle(token)
+        kernel.CloseHandle(process)
+
+
 def find_solidworks_processes() -> list[dict]:
-    """Running SLDWORKS.exe as {pid, path, working_set_bytes}, by pid; [] on any error."""
+    """Running SLDWORKS.exe as {pid, path, working_set_bytes}, by pid; [] on any error.
+
+    elevated (true or false) is added when this user may know it.
+    """
     try:
         found = []
         for pid in sorted(pid for pid, name in _process_names() if name.casefold() == "sldworks.exe"):
             path, working_set = _process_details(pid)
-            found.append({"pid": pid, "path": path, "working_set_bytes": working_set})
+            row = {"pid": pid, "path": path, "working_set_bytes": working_set}
+            elevated = process_elevated(pid)
+            found.append(row if elevated is None else {**row, "elevated": elevated})
         return found
     except Exception:
         return []

@@ -6,10 +6,8 @@ import asyncio
 import base64
 from collections import OrderedDict
 import hashlib
-from importlib import metadata
 import json
 from pathlib import Path
-import platform
 import sys
 from typing import Callable
 
@@ -50,7 +48,7 @@ RULES = (
     "Edit tools change only documents this server created or opened with allow_edit=true; pass allow_edit=true to adopt "
     "the active document when its path equals document_path. "
     "Failures carry code, message, hint, retryable and mutation_started: follow the hint. On NATIVE_WORKER_STALLED ask "
-    "the user to close any SOLIDWORKS dialog, then retry. "
+    "the user to close any SOLIDWORKS dialog, then retry. pro_doctor finds setup problems and their fixes. "
     "Poll a running operation with pro_operation wait_seconds=20, never resubmit it. "
 )
 WORKFLOWS = (
@@ -463,21 +461,13 @@ async def serve(workspace: Path, *, tool_profile: str = "full"):
         backend.close()
 
 
-def doctor() -> dict:
-    versions = {}
-    for package in ("solidworks-mcp-pro", "solidworks-mcp", "mcp", "pywin32", "comtypes", "Pillow"):
-        try:
-            versions[package] = metadata.version(package)
-        except metadata.PackageNotFoundError:
-            versions[package] = None
-    return {"python": platform.python_version(), "platform": platform.platform(), "packages": versions,
-        "workspace": str(default_workspace()), "note": "Dependency check only; use get_status and pro_visualize_status for live availability."}
-
-
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="SolidWorks MCP PRO — Codex/Claude stdio server")
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("--doctor", action="store_true", help="print dependency report and exit without CAD")
+    parser.add_argument("--doctor", action="store_true", help="list the problems of this installation with their fixes; exit 1 when blocked, never starts SOLIDWORKS")
+    parser.add_argument("--live", action="store_true",
+                        help="with --doctor: also check client files, SOLIDWORKS options and templates")
+    parser.add_argument("--json", action="store_true", help="with --doctor or --selftest: print JSON")
     parser.add_argument("--selftest", action="store_true",
                         help="check this installation and exit 0/1; never launches SOLIDWORKS")
     parser.add_argument("--offline", action="store_true",
@@ -489,11 +479,19 @@ def main(argv: list[str] | None = None):
     args = parser.parse_args(argv)
     if args.offline and not args.selftest:
         parser.error("--offline is only valid with --selftest")
+    if args.live and not args.doctor:
+        parser.error("--live is only valid with --doctor")
+    if args.json and not (args.doctor or args.selftest):
+        parser.error("--json is only valid with --doctor or --selftest")
     if args.selftest:
         from . import selftest
-        raise SystemExit(selftest.selftest_main(["--offline"] if args.offline else []))
+        raise SystemExit(selftest.selftest_main(
+            [flag for flag, given in (("--offline", args.offline), ("--json", args.json)) if given]))
     if args.doctor:
-        print(json.dumps(doctor(), indent=2))
+        from .doctor import doctor_main
+        code = doctor_main(args.workspace, tool_profile=args.tool_profile, live=args.live, as_json=args.json)
+        if code:
+            raise SystemExit(code)
     elif args.connection_doctor:
         from .connection_doctor import main as connection_doctor_main
         raise SystemExit(connection_doctor_main(["--tool-profile", args.tool_profile]))

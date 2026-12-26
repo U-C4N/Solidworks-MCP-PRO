@@ -220,7 +220,8 @@ async def test_render_job_forwards_allow_edit(tmp_path, monkeypatch):
     await app.registry.drain()
 
 
-@pytest.mark.parametrize("argv, expected", [(["--selftest"], []), (["--selftest", "--offline"], ["--offline"])])
+@pytest.mark.parametrize("argv, expected", [(["--selftest"], []), (["--selftest", "--offline"], ["--offline"]),
+                                            (["--selftest", "--json"], ["--json"])])
 def test_main_selftest_flags(monkeypatch, argv, expected):
     import solidworks_mcp_pro.selftest as selftest
     received = []

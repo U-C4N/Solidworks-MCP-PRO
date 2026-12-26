@@ -294,3 +294,61 @@ def test_cli_invalid_catalogue_never_reflects_input(tmp_path, capsys):
     assert doctor.main(["--tool-catalogue", str(path)]) == 2
     output = capsys.readouterr().out
     assert "TOOL_CATALOGUE_UNREADABLE" in output and "private-token-not-json" not in output
+
+
+def server_codes(report):
+    return [issue["code"] for server in report["servers"] for issue in server["issues"]]
+
+
+def test_local_scope_of_claude_code_is_read(tmp_path):
+    path = tmp_path / ".claude.json"
+    entry = {"command": "uvx", "args": ["solidworks-mcp-pro", "--tool-profile", "live"]}
+    path.write_text(json.dumps({"projects": {"C:/work": {"mcpServers": {"solidworks-pro": entry}}, "C:/other": {},
+                                             "C:/bad": None}}), encoding="utf-8")
+    report = doctor.inspect_client_config(path)
+    assert report["status"] == "checked" and not report["issues"]
+    assert [(server["name"], server["project"], server["tool_profile"]) for server in report["servers"]] == [
+        ("solidworks-pro", "C:/work", "live")]
+
+
+def test_project_file_of_the_current_folder_is_a_default(tmp_path, monkeypatch):
+    for name in ("HOME", "USERPROFILE", "CODEX_HOME", "APPDATA"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    assert doctor.default_client_config_paths() == []
+    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
+    assert doctor.default_client_config_paths() == [tmp_path / ".mcp.json"]
+
+
+@pytest.mark.parametrize("command, args", [
+    ("uvx", ["solidworks-mcp-pro"]), ("uvx.exe", ["solidworks-mcp-pro@0.9.0", "--tool-profile", "live"]),
+    ("uvx", ["--from", "solidworks-mcp-pro==0.9.0", "solidworks-mcp-pro"]),
+    ("uv", ["tool", "run", "solidworks-mcp-pro"]), ("pipx", ["run", "solidworks-mcp-pro"]),
+    ("pipx", ["run", "--spec", "solidworks-mcp-pro", "solidworks-mcp-pro"])])
+def test_package_runners_are_valid_launchers(tmp_path, command, args):
+    report = doctor.inspect_client_config(write_config(tmp_path, {"command": command, "args": args}))
+    assert report["status"] == "checked" and server_codes(report) == []
+
+
+@pytest.mark.parametrize("command, args", [
+    ("uvx", ["another-package"]), ("uvx", ["evil-solidworks-mcp-pro"]), ("uv", ["run", "solidworks-mcp-pro"]),
+    ("uvx", ["--from"]), ("pipx", [])])
+def test_other_uses_of_a_package_runner_stay_unknown(tmp_path, command, args):
+    report = doctor.inspect_client_config(write_config(tmp_path, {"command": command, "args": args}))
+    assert server_codes(report) == ["CLIENT_LAUNCHER_UNKNOWN"]
+
+
+def test_missing_and_shared_workspaces_are_reported(environment, tmp_path):
+    settings = {**pro_settings(environment), "env": {"SW_MCP_PRO_WORKSPACE": str(tmp_path / "gone")}}
+    second = {**pro_settings(environment), "args": [*pro_settings(environment)["args"], "--workspace",
+                                                    str(tmp_path / "gone")]}
+    path = write_config(tmp_path, settings, extra={"solidworks-two": second})
+    report = full_report(environment, client_configs=[path])
+    assert "CLIENT_WORKSPACE_MISSING" in codes(report)
+    (shared,) = [issue for issue in report["issues"] if issue["code"] == "CLIENT_WORKSPACE_SHARED"]
+    assert len(shared["entries"]) == 2
+    (tmp_path / "gone").mkdir()
+    second["disabled"] = True
+    path = write_config(tmp_path, settings, extra={"solidworks-two": second})
+    assert not {"CLIENT_WORKSPACE_MISSING", "CLIENT_WORKSPACE_SHARED"} & codes(
+        full_report(environment, client_configs=[path]))

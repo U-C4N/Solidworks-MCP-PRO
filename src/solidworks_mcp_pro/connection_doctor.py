@@ -27,6 +27,11 @@ MAX_CONFIG_BYTES = 2 * 1024 * 1024
 _PACKAGES = ("solidworks-mcp-pro", "solidworks-mcp", "mcp", "pywin32", "comtypes", "Pillow")
 _MODULES = {"solidworks_mcp_pro", "solidworks_mcp", "solidworks_mcp.server"}
 _PRO_LAUNCHERS = {"solidworks-mcp-pro", "solidworks-mcp-pro.exe"}
+# Package runners, the words that make them run a program, and their options with a value.
+_RUNNERS = {"uvx": (), "uv": ("tool", "run"), "pipx": ("run",)}
+_RUNNER_OPTIONS = {"--from", "--spec", "--python", "-p", "--with", "--index-url", "-i"}
+_RUNNER_FLAGS = {"-q", "--quiet", "--isolated", "--refresh", "--offline", "--no-cache"}
+_PRO_PACKAGE = re.compile(r"solidworks-mcp-pro(?:(?:@|==)[0-9A-Za-z.+_-]+)?\Z")
 _NATIVE_LAUNCHERS = {"solidworks-mcp", "solidworks-mcp.exe"}
 _TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,255}\Z")
 _SECRET = re.compile(r"(?i)(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|bearer\s+\S+)")
@@ -57,6 +62,11 @@ def _same_path(first: str, second: str) -> bool:
     if PureWindowsPath(first).drive or PureWindowsPath(second).drive:
         return str(PureWindowsPath(first)).casefold() == str(PureWindowsPath(second)).casefold()
     return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
+
+
+def _on_this_system(value: str) -> bool:
+    """Whether this computer can look the absolute path up."""
+    return _absolute(value) and (os.name == "nt" or not PureWindowsPath(value).drive)
 
 
 def _read_text(path: Path) -> str:
@@ -155,18 +165,38 @@ def compare_tool_catalogue(
     return result
 
 
+def _runner_arguments(filename: str, args: list[str]) -> list[str] | None:
+    """The server's own arguments when a package runner starts the PRO package, else None."""
+    words = _RUNNERS[filename.removesuffix(".exe")]
+    if tuple(args[:len(words)]) != words:
+        return None
+    index = len(words)
+    while index < len(args):
+        if args[index] in _RUNNER_OPTIONS:
+            index += 2
+        elif args[index] in _RUNNER_FLAGS or args[index].startswith("--") and "=" in args[index]:
+            index += 1
+        else:
+            return args[index + 1:] if _PRO_PACKAGE.fullmatch(args[index]) else None
+    return None
+
+
 def _launch_settings(settings: dict) -> dict:
     """Project only recognisable launcher identity and safe, known options."""
     command = _safe_path(settings.get("command"))
     filename = _basename(command).lower() if command else ""
     kind = "python" if _PYTHON.fullmatch(filename) else "pro_launcher" if filename in _PRO_LAUNCHERS else (
-        "native_launcher" if filename in _NATIVE_LAUNCHERS else "unrecognised"
+        "native_launcher" if filename in _NATIVE_LAUNCHERS else
+        "package_runner" if filename.removesuffix(".exe") in _RUNNERS else "unrecognised"
     )
     args = settings.get("args", [])
     args_valid = isinstance(args, list) and all(isinstance(value, str) for value in args)
     module, profile, profile_explicit = None, "full", False
     invalid_profile = False
     server_args = args if args_valid and kind in {"pro_launcher", "native_launcher"} else []
+    runner_args = _runner_arguments(filename, args) if args_valid and kind == "package_runner" else None
+    if runner_args is not None:
+        server_args = runner_args
     if args_valid and kind == "python" and "-m" in args:
         index = args.index("-m")
         python_flags = {"-u", "-B", "-I", "-E", "-s", "-S", "-O", "-OO", "-q"}
@@ -174,8 +204,12 @@ def _launch_settings(settings: dict) -> dict:
             if args[index + 1] in _MODULES:
                 module = args[index + 1]
                 server_args = args[index + 2:]
+    workspace_argument = None
     if server_args:
         for index, value in enumerate(server_args):
+            if value == "--workspace" or value.startswith("--workspace="):
+                workspace_argument = _safe_path(value.partition("=")[2] if "=" in value else
+                                                server_args[index + 1] if index + 1 < len(server_args) else None)
             if value == "--tool-profile" or value.startswith("--tool-profile="):
                 profile_explicit = True
                 candidate = value.partition("=")[2] if "=" in value else server_args[index + 1] if index + 1 < len(server_args) else None
@@ -183,7 +217,7 @@ def _launch_settings(settings: dict) -> dict:
                     invalid_profile = True
                 else:
                     profile = candidate
-    recognised = kind in {"pro_launcher", "native_launcher"} or module is not None
+    recognised = kind in {"pro_launcher", "native_launcher"} or module is not None or runner_args is not None
     # Do not expose an unknown command even if its name looks like a path.
     result = {
         "launcher_kind": kind,
@@ -193,7 +227,7 @@ def _launch_settings(settings: dict) -> dict:
         "profile_explicit": profile_explicit,
         "valid_arguments": args_valid,
         "invalid_profile": invalid_profile,
-        "one_shot_command": any(value in {"--doctor", "--connection-doctor", "--version", "--help", "-h"} for value in server_args),
+        "one_shot_command": any(value in {"--doctor", "--connection-doctor", "--selftest", "--version", "--help", "-h"} for value in server_args),
         "recognised_solidworks_launcher": recognised,
         "environment_values_redacted": len(settings.get("env", {})) if isinstance(settings.get("env"), dict) else 0,
         "enabled": settings.get("enabled") is not False and settings.get("disabled") is not True,
@@ -204,6 +238,8 @@ def _launch_settings(settings: dict) -> dict:
         if workspace is not None:
             result["workspace"] = workspace
             result["environment_values_redacted"] -= 1
+    if workspace_argument is not None:
+        result["workspace"] = workspace_argument
     cwd = _safe_path(settings.get("cwd"))
     if cwd is not None:
         result["cwd"] = cwd
@@ -227,13 +263,19 @@ def inspect_client_config(
         servers = data.get("mcp_servers", data.get("mcpServers", {}))
         if not isinstance(servers, dict):
             raise ValueError("INVALID_SERVERS")
+        entries = [(None, name, settings) for name, settings in servers.items()]
+        # Claude Code keeps entries of its local scope per project folder.
+        projects = data.get("projects")
+        for project, values in projects.items() if isinstance(projects, dict) else ():
+            local = values.get("mcpServers") if isinstance(values, dict) else None
+            entries += [(project, name, settings) for name, settings in local.items()] if isinstance(local, dict) else []
     except (OSError, ValueError, UnicodeError) as exc:
         report["status"] = "unreadable"
         # Parser error messages can quote secrets from the original document.
         report["issues"].append(_issue("CLIENT_CONFIG_UNREADABLE", "Client configuration could not be read or parsed.",
                                        error_type=type(exc).__name__))
         return report
-    for name, settings in servers.items():
+    for project, name, settings in entries:
         if not isinstance(settings, dict):
             continue
         launch = _launch_settings(settings)
@@ -242,6 +284,8 @@ def inspect_client_config(
             continue
         # A nonstandard server key can contain arbitrary user text; omit it.
         launch["name"] = name if isinstance(name, str) and _TOOL_NAME.fullmatch(name) and not _SECRET.search(name) else "[redacted]"
+        if project is not None:
+            launch["project"] = _safe_path(project) or "[redacted]"
         issues = []
         if not launch["recognised_solidworks_launcher"]:
             issues.append(_issue("CLIENT_LAUNCHER_UNKNOWN", "SolidWorks entry uses an unrecognised launcher; it was not executed."))
@@ -258,11 +302,16 @@ def inspect_client_config(
         if launch["launcher_kind"] == "python" and command:
             if not _absolute(command):
                 issues.append(_issue("CLIENT_PYTHON_UNRESOLVED", "Relative Python command depends on the client's environment.", severity="warning"))
-            elif expected_python and not _same_path(command, expected_python):
-                issues.append(_issue("CLIENT_PYTHON_MISMATCH", "Client Python executable differs from this process."))
-            elif os.name == "nt" or not PureWindowsPath(command).drive:
-                if not Path(command).is_file():
+            else:
+                if _on_this_system(command) and not Path(command).is_file():
                     issues.append(_issue("CLIENT_EXECUTABLE_MISSING", "Configured Python executable is missing."))
+                if expected_python and not _same_path(command, expected_python):
+                    issues.append(_issue("CLIENT_PYTHON_MISMATCH", "Client Python executable differs from this process."))
+        workspace = launch.get("workspace")
+        # A client may expand ${NAME} itself.
+        if workspace and "${" not in workspace and _on_this_system(workspace) and not Path(workspace).is_dir():
+            issues.append(_issue("CLIENT_WORKSPACE_MISSING", "Configured workspace folder does not exist.",
+                                 severity="warning"))
         if not launch["enabled"]:
             issues.append(_issue("CLIENT_SERVER_DISABLED", "Client entry is disabled.", severity="warning"))
         launch["issues"] = issues
@@ -275,14 +324,33 @@ def inspect_client_config(
     return report
 
 
+def shared_workspaces(reports: Iterable[dict]) -> list[dict]:
+    """One warning per workspace that several enabled entries name."""
+    users: dict[str, list[str]] = {}
+    for report in reports:
+        for server in report["servers"]:
+            if server.get("workspace") and server["enabled"] and server["recognised_solidworks_launcher"]:
+                place = f"{server['name']} in {report['path']}"
+                if "project" in server:
+                    place += f" (project {server['project']})"
+                key = str(PureWindowsPath(server["workspace"])).casefold() if (
+                    PureWindowsPath(server["workspace"]).drive) else str(Path(server["workspace"]))
+                users.setdefault(key, []).append(place)
+    return [_issue("CLIENT_WORKSPACE_SHARED", "These client entries share one workspace:", severity="warning",
+                   entries=entries) for entries in users.values() if len(entries) > 1]
+
+
 def default_client_config_paths(source_root: Path | None = None) -> list[Path]:
-    """Return existing conventional files only; do not scan arbitrary directories."""
+    """Return existing conventional files only; do not scan arbitrary directories.
+
+    The project file .mcp.json comes from source_root, else from the current folder,
+    which is the project root when a client started this server.
+    """
     codex = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
     paths = [codex / "config.toml", Path.home() / ".claude.json"]
     if os.environ.get("APPDATA"):
         paths.append(Path(os.environ["APPDATA"]) / "Claude" / "claude_desktop_config.json")
-    if source_root is not None:
-        paths.append(Path(source_root) / ".mcp.json")
+    paths.append(Path(source_root or Path.cwd()) / ".mcp.json")
     return [path for path in paths if path.is_file()]
 
 
@@ -343,6 +411,7 @@ def build_connection_report(
     for client in clients:
         for issue in client["issues"] + [issue for item in client["servers"] for issue in item["issues"]]:
             issues.append({**issue, "client_config": client["path"]})
+    issues += shared_workspaces(clients)
     has_errors = any(issue["severity"] == "error" for issue in issues)
     incomplete = catalogue["comparison"] != "match" or any(issue["severity"] == "warning" for issue in issues)
     status = "mismatch" if has_errors else "incomplete" if incomplete else "ready"
