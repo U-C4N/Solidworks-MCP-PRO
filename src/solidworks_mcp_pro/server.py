@@ -32,7 +32,7 @@ from .visualization import build_viewer, render_svg
 from .workflow import WorkflowEngine
 from .validation import augment_schema, normalize_args
 # Importing these modules declares the PRO tools.
-from . import tools_assembly, tools_core, tools_settings, tools_visualize, tools_workflows  # noqa: F401
+from . import tools_assembly, tools_core, tools_live, tools_settings, tools_visualize, tools_workflows  # noqa: F401
 
 
 # PRO tools that never wait on the execution lock; every other tool (native

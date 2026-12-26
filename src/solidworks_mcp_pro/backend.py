@@ -1,8 +1,9 @@
 """Independent native engine adapter; every CAD access stays on its own STA."""
 from __future__ import annotations
 
-import json
 import asyncio
+from contextvars import ContextVar
+import json
 from typing import Any
 
 from mcp import types
@@ -19,6 +20,9 @@ VARIANT_STUDY_BUDGET_S = 7200
 _LONG_VISUALIZE = frozenset({"render", "export_project"})
 _GATED_VISUALIZE = frozenset({"apply_appearances", "apply_scene", "named_camera"})
 _GATED_ANIMATION = frozenset({"pose", "visibility", "bend", "configure"})
+# The edit group this operation opened with live("begin_group"). Every operation
+# runs in its own task, so a call from outside never sees the group as its own.
+_EDIT_GROUP: ContextVar[object | None] = ContextVar("edit_group", default=None)
 
 
 def _require_target(session, document_path) -> None:
@@ -102,6 +106,7 @@ class NativeBackend:
 
     async def call(self, name: str, arguments: dict[str, Any]) -> dict:
         arguments = guard_native_write(name, normalize_args(name, arguments))
+        self._leave_foreign_group()
         worker = getattr(self.runtime, "_worker", None)
         if worker is not None and name in {"get_status", "get_mass_properties"}:
             def read():
@@ -300,6 +305,32 @@ class NativeBackend:
             return await self._workflow_native(run)
         except CadError as exc:
             return exc.result()
+
+    def _leave_foreign_group(self) -> None:
+        """Close an edit group that another operation opened; this call is outside it."""
+        session = getattr(self.runtime, "_session", None)
+        group = getattr(session, "group", None)
+        if group is not None and group is not _EDIT_GROUP.get():
+            session.group = None
+
+    async def live(self, operation: str, **kwargs) -> dict:
+        """Run one public function of native/live.py on the CAD worker."""
+        from .native import live
+        function = None if operation.startswith("_") else getattr(live, operation, None)
+        if getattr(function, "__module__", None) != live.__name__:
+            raise ValueError("Unsupported live operation: " + operation)
+
+        def run():
+            annotate_current(label=f"live.{operation}")
+            return function(self.runtime._session, **kwargs)
+        try:
+            result = await self._workflow_native(run)
+        except CadError as exc:
+            return exc.result()
+        if operation == "begin_group" and isinstance(result, str):
+            _EDIT_GROUP.set(self.runtime._session.group)
+            return {"ok": True, "checkpoint": result}
+        return result
 
     async def design_validate(self, **kwargs) -> dict:
         """Read exact active geometry without activating, rebuilding or saving."""

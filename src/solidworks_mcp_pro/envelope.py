@@ -79,6 +79,21 @@ HINTS: dict[str, str] = {
     "SETTINGS_BACKUP_INVALID": "Choose another backup from pro_settings action=backups.",
     "SETTINGS_BACKUP_NOT_FOUND": "Use a backup_id from pro_settings action=backups.",
     "SETTINGS_BACKUP_FAILED": "Make the state folder writable; settings are changed only after a backup.",
+    "DIMENSION_NOT_FOUND": "Use an exact dimension name from pro_context or `list_dimensions`.",
+    "DIMENSION_ALIAS_AMBIGUOUS": "Use one of the exact names in candidates.",
+    "DIMENSION_DRIVEN": "Change a driving dimension or the equation that controls this one.",
+    "DIMENSION_VALUE_NOT_RETAINED": (
+        "See rollback for the state of the model, then try a value that the model and its equations allow."
+    ),
+    "CHECKPOINT_DIVERGED": (
+        "The model was changed outside this server, so read it with pro_context and undo in SOLIDWORKS or by hand."
+    ),
+    "CHECKPOINT_UNKNOWN": "Use last or a checkpoint named in checkpoints; they end with the document or the server.",
+    "DEPENDENT_FEATURES": "Remove or change the features in dependents first, or keep this checkpoint.",
+    "REFERENCING_EQUATIONS_PRESENT": "Change or delete the equations that name the feature or dimension first.",
+    "UNDO_UNSUPPORTED_DOCUMENT": "Checkpoints work only in parts, so take this change back with Undo in SOLIDWORKS.",
+    "UNDO_NOT_POSSIBLE": "Undo to a later checkpoint, or activate the configuration that the message asks for.",
+    "UNDO_NOT_VERIFIED": "Read the model with pro_context and compare it with mismatches before you go on.",
     "DRAWING_ISOMETRIC_UNAVAILABLE": (
         "Insert a named view such as front, top or right instead of the isometric view."
     ),
@@ -126,6 +141,14 @@ PRE_MUTATION: frozenset[str] = frozenset(
         "SOLIDWORKS_NOT_ATTACHABLE",
         "VISUALIZE_RENDERER_BUSY",
         "RENDERER_BUSY",
+        "DIMENSION_ALIAS_AMBIGUOUS",
+        "DIMENSION_DRIVEN",
+        "CHECKPOINT_DIVERGED",
+        "CHECKPOINT_UNKNOWN",
+        "DEPENDENT_FEATURES",
+        "REFERENCING_EQUATIONS_PRESENT",
+        "UNDO_UNSUPPORTED_DOCUMENT",
+        "UNDO_NOT_POSSIBLE",
     }
 )
 

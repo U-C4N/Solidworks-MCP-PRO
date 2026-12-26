@@ -132,6 +132,8 @@ class NativeSession:
         self._topology_cache = {}
         self.selection_tolerance_mm = 0.05
         self.last_receipt = None
+        # The checkpoint opened by live.begin_group that further edits join.
+        self.group = None
         # Preferences a crashed session left changed are restored once per
         # attached application; a failure is reported, never fatal.
         self._preferences_checked = False
@@ -316,6 +318,8 @@ class NativeSession:
                     if survivor is not None:
                         self.remember(survivor, editable=original_rights["editable"], opened=original_rights["opened"],
                                       created=original_rights["created"])
+                        if "history" in original_rights:
+                            self.rights(survivor)["history"] = original_rights["history"]
                 except Exception:
                     pass
         finally:
@@ -430,13 +434,18 @@ class NativeSession:
         model = self._require_model()
         if not self.rights(model)["editable"]:
             raise CadError("DOCUMENT_NOT_AUTHORIZED", "For an existing document, call activate_document with allow_edit=true before modeling.")
+        self._refuse_uneditable(model)
+        return model
+
+    @staticmethod
+    def _refuse_uneditable(model):
+        """Refuse a document whose own state forbids an edit, whoever has the rights."""
         if model.IsOpenedReadOnly() or model.IsOpenedViewOnly():
             raise CadError("DOCUMENT_READ_ONLY", "The active model is read-only or view-only.")
         if model.GetActiveSketch2() is not None:
             raise CadError("USER_SKETCH_ACTIVE", "Finish the existing sketch before starting a separate modeling operation.")
         if not model.IsEditingSelf():
             raise CadError("IN_CONTEXT_EDIT_ACTIVE", "Finish the in-context edit before changing the target document.")
-        return model
 
     def find_feature(self, name):
         if not isinstance(name, str) or not name:
@@ -535,7 +544,6 @@ class NativeSession:
     def _snapshot(self, model):
         if model is None:
             return None
-        from ..design_validation import _Reader
         native_features = list(feature_walk(model))
         features = [(str(item.Name), str(item.GetTypeName2())) for item in native_features]
         native_errors = set()
@@ -543,15 +551,20 @@ class NativeSession:
             code, warning = item.GetErrorCode2()
             if code and not warning:
                 native_errors.add((str(item.Name), str(item.GetTypeName2()), int(code)))
-        try:
-            if int(model.GetType()) == 1 and not binding.wrap(model, "IPartDoc").GetBodies2(0, False):
-                volume = 0.0
-            else:
-                volume = _Reader(model).mass()["volume_mm3"]
-        except Exception:
-            volume = None
+        volume = self._volume(model)
         return {**self._selection_snapshot(model), "features": features, "native_errors": native_errors,
                 "volume_mm3": volume, "configuration": str(model.GetActiveConfiguration().Name)}
+
+    @staticmethod
+    def _volume(model) -> float | None:
+        """Solid volume in mm3, 0 without a body and None when it cannot be measured."""
+        from ..design_validation import _Reader
+        try:
+            if int(model.GetType()) == 1 and not binding.wrap(model, "IPartDoc").GetBodies2(0, False):
+                return 0.0
+            return _Reader(model).mass()["volume_mm3"]
+        except Exception:
+            return None
 
     @staticmethod
     def _selection_snapshot(model):
@@ -596,29 +609,46 @@ class NativeSession:
         except Exception:
             return False
 
-    def _postconditions(self, model, before):
+    def _postconditions(self, model, before) -> list[tuple[str, str]]:
+        """Names and types of the features after a healthy edit."""
         if not same_object(binding.wrap(self._ensure().ActiveDoc, "IModelDoc2"), model):
             raise CadError("ACTIVE_DOCUMENT_CHANGED", "The active target changed during native execution.",
                            outcome_may_be_indeterminate=True)
-        errors = []
+        errors, rows = [], []
         previous_errors = before.get("native_errors", set()) if before else set()
         for feature in feature_walk(model):
+            rows.append((str(feature.Name), str(feature.GetTypeName2())))
             code, warning = feature.GetErrorCode2()
             if code and not warning and (str(feature.Name), str(feature.GetTypeName2()), int(code)) not in previous_errors:
                 errors.append({"name": str(feature.Name), "native_code": int(code)})
         if errors:
             raise CadError("CAD_POSTCONDITION_FAILED", "New native feature errors were reported.", broken_features=errors)
+        return rows
+
+    def _run_self_guarded(self, name, function, args, kwargs):
+        """These tools check and undo their own writes; the edit history needs the state around them."""
+        action = kwargs.get("action", args[0] if args else None)
+        if name == "rebuild" or action in (None, "get", "list"):
+            return function(*args, **kwargs)
+        from . import live
+        before = live.observe(self)
+        value = function(*args, **kwargs)
+        if isinstance(value, dict) and value.get("ok") is True:
+            live.record(self, name, self._model, before, value)
+        return value
 
     def run_guarded(self, function, *args, **kwargs):
         """Record a native undo unit and keep restoration inside STA ownership."""
         self._check_thread()
         name = getattr(function, "__name__", "native_operation")
-        if name in DOCUMENT_OPERATIONS or name in READ_ONLY or name in SELF_GUARDED:
+        if name in SELF_GUARDED:
+            return self._run_self_guarded(name, function, args, kwargs)
+        if name in DOCUMENT_OPERATIONS or name in READ_ONLY:
             return function(*args, **kwargs)
         model = self._require_editable()
         original_command = self._command_in_progress(True)
         snapshot, extension, recording, finished = None, None, False, False
-        failure, value = None, None
+        failure, value, rows = None, None, None
         stamp, unchanged = None, False
         receipt = {"operation": name, "native_engine": ENGINE_ID, "undo_recorded": False,
                    "rollback": {"attempted": False}}
@@ -632,7 +662,7 @@ class NativeSession:
                 value = function(*args, **kwargs)
                 if not isinstance(value, dict) or value.get("ok") is not True:
                     raise CadError("NATIVE_OPERATION_FAILED", "Native handler did not report verified success.", failure=value)
-                self._postconditions(model, snapshot)
+                rows = self._postconditions(model, snapshot)
         except Exception as exc:
             failure = exc
         finally:
@@ -704,6 +734,10 @@ class NativeSession:
                       for frame in traceback.extract_tb(failure.__traceback__)[-6:]]
             raise CadError("NATIVE_OPERATION_FAILED", str(failure), native_receipt=receipt, native_trace=frames,
                            **state) from failure
+        from . import live
+        checkpoint = live.record(self, name, model, snapshot, value, rows=rows)
+        if checkpoint is not None:
+            receipt["checkpoint"] = checkpoint
         return {**value, "native_receipt": receipt}
 
     def feature_result(self, feature, name=None, **extra):
@@ -767,5 +801,5 @@ class NativeSession:
         self._check_thread()
         self._topology_cache.clear()
         self._documents_rights.clear()
-        self._model, self._sw = None, None
+        self._model, self._sw, self.group = None, None, None
         self._preferences_checked = False
