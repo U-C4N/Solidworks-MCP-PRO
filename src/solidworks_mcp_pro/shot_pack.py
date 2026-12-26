@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-import hashlib
 import inspect
 import json
 import math
@@ -19,6 +18,7 @@ from typing import Any, Callable
 
 from mcp import types
 
+from ._bridge_common import flag_uniform_images, sha256_file
 from .camera_bridge import VIEWS, _document_file, _number, view_rotation
 from .fast_tools import REQUEST, STRING, VIEW, object_schema
 from .render_job import _drain
@@ -135,7 +135,14 @@ def _validate(document_path, shots, passes, denoiser, render_route):
                 raise ValueError("Project rendering currently supports only world-Y-up custom cameras")
             if zoom > 1:
                 raise ValueError("Project fit cameras require zoom_factor<=1; intentional close-up cropping is unsupported")
+            if view == "custom":
+                x, y, z = camera["from_direction"]
+                if math.hypot(x, z) / math.hypot(x, y, z) < 1e-4:
+                    raise ValueError("Project rendering needs a custom from_direction that is not straight up or down")
         preview_width, preview_height = preview_dimensions(width, height)
+        if render_route == "project" and min(width, height, preview_width, preview_height) < 128:
+            raise ValueError(f"Project rendering needs at least 128 px per side; {width}x{height} gives a "
+                             f"{preview_width}x{preview_height} preview")
         normalized.append({"name": name, "aspect": aspect, "camera": camera, "status": "not_started",
             "preview_settings": {"width": preview_width, "height": preview_height,
                                  "passes": min(25, passes), "denoiser": denoiser},
@@ -177,9 +184,7 @@ def project_fit_camera(bounds: dict, camera: dict, width: int, height: int) -> d
 
 
 def _file(path: Path, **extra) -> dict:
-    with path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    return {"path": str(path), "bytes": path.stat().st_size, "sha256": digest, **extra}
+    return {"path": str(path), "bytes": path.stat().st_size, "sha256": sha256_file(path), **extra}
 
 
 def _contact_sheet(shots: list[dict], path: Path, *, complete: bool) -> dict | None:
@@ -231,6 +236,7 @@ async def run_shot_pack(
     warnings = []
     active_shot = None
     exported_project = None
+    changes_started = False
 
     async def stage(name, awaitable, *, restoring=False, allow_failure=False):
         nonlocal cancelled
@@ -333,11 +339,13 @@ async def run_shot_pack(
                     shot["project_camera"] = project_fit_camera(bounds, shot["camera"],
                                                                settings["width"], settings["height"])
                 exported_project = directory / "source.svpj"
+                changes_started = True
                 exported = await stage("project_export", backend.visualize("export_project",
                     document_path=document_path, path=exported_project, grouping="part"))
                 if not exported_project.is_file() or exported_project.is_symlink() or not exported_project.stat().st_size:
                     raise ShotPackError("PROJECT_OUTPUT_MISSING", "Native export did not produce an owned SVPJ")
                 result["exported_project"] = {**_file(exported_project), "native_export": exported}
+            changes_started = True
             for index, shot in enumerate(normalized):
                 active_shot = shot
                 shot["status"] = "running"
@@ -360,6 +368,8 @@ async def run_shot_pack(
                 active_shot = None
             result.update(ok=True, status="completed",
                 verification="Native PNGs fully decoded with exact requested dimensions and SHA-256; visual review required.")
+            flag_uniform_images(result, result["preview_images"] + result["images"])
+            warnings[:0] = result.pop("warnings", [])
     except asyncio.CancelledError:
         cancelled = True
         result.update(ok=False, status="indeterminate", code="SHOT_PACK_CANCELLED", outcome_may_be_indeterminate=True)
@@ -368,12 +378,15 @@ async def run_shot_pack(
     except Exception as exc:
         result.update(ok=False, status="failed", code=getattr(exc, "code", "SHOT_PACK_FAILED"), error=str(exc),
                       failed_stage=result["stages"][-1]["stage"] if result["stages"] else "validate")
+        if not result["stages"] and isinstance(exc, ValueError):
+            result["code"] = "INVALID_ARGUMENT"
         if active_shot is not None:
             active_shot["status"] = "failed"
         if isinstance(exc, ShotPackError) and exc.result is not None:
             result["failure"] = exc.result
         failure = result.get("failure")
         if (result["code"] in {"RENDER_SETTINGS_RESTORE_FAILED", "RENDER_STATE_RESTORE_FAILED"}
+                or getattr(exc, "outcome_may_be_indeterminate", False)
                 or isinstance(failure, dict) and (failure.get("outcome_may_be_indeterminate")
                     or failure.get("partial_state_possible"))):
             result.update(status="indeterminate", outcome_may_be_indeterminate=True)
@@ -397,6 +410,9 @@ async def run_shot_pack(
         if cancelled:
             result.update(ok=False, status="indeterminate", code="SHOT_PACK_CANCELLED",
                           outcome_may_be_indeterminate=True)
+        if not result["ok"]:
+            # Explicit, because a code such as RENDERER_BUSY alone would read as "nothing changed".
+            result["mutation_started"] = changes_started or result.get("outcome_may_be_indeterminate") is True
         result["counts"] = {"requested_shots": len(result["shots"]),
                             "completed_shots": sum(shot["status"] == "completed" for shot in result["shots"]),
                             "verified_previews": len(result["preview_images"]), "verified_finals": len(result["images"])}
@@ -407,7 +423,8 @@ async def run_shot_pack(
             def artifact_error(exc):
                 result.setdefault("artifact_warnings", []).append(str(exc)[:500])
                 if result["ok"]:
-                    result.update(ok=False, status="failed", code="SHOT_ARTIFACT_FAILED", error=str(exc))
+                    result.update(ok=False, status="failed", code="SHOT_ARTIFACT_FAILED", error=str(exc),
+                                  mutation_started=True)
 
             try:
                 contact = _contact_sheet(result["shots"], directory / "contact-sheet.png", complete=result["ok"])

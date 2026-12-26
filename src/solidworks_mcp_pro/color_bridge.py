@@ -7,10 +7,11 @@ documents are read only to obtain inherited coefficients, never changed.
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 import stat
 from typing import Any
+
+from ._bridge_common import BridgeError, same_file as _same_file, typed as _typed
 
 
 _DEFAULT = [0.8, 0.8, 0.8, 1.0, 1.0, 0.5, 0.4, 0.0, 0.0]
@@ -18,26 +19,8 @@ _TOLERANCE = 0.5 / 255 + 1e-9
 _THIS_CONFIGURATION = 1
 
 
-class ColorError(RuntimeError):
+class ColorError(BridgeError):
     """A batch was rejected before any native appearance write."""
-
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
-
-
-def _typed(obj: Any, interface: str) -> Any:
-    if obj is None or not hasattr(obj, "_oleobj_"):
-        return obj
-    from .native import binding
-    return binding.wrap(obj, getattr(binding.module(), interface))
-
-
-def _same_file(left: str, right: Path) -> bool:
-    try:
-        return bool(left) and os.path.samefile(left, right)
-    except (OSError, ValueError):
-        return False
 
 
 def _array(value: Any) -> list[float]:

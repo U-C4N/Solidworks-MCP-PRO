@@ -46,6 +46,9 @@ class Equations:
     def Equation(self, index):
         return self.texts[index]
 
+    def Suppression(self, index):
+        return index in getattr(self, "disabled", ())
+
     def GlobalVariable(self, index):
         return False
 
@@ -504,3 +507,56 @@ def test_native_warning_only_mates_do_not_stop_plans():
               "mate_errors": [{"name": "Mate1", "error": {"code": 5, "warning": True}}],
               "failing_features": [{"name": "Fillet1", "warning": True}]}
     assert validate_result(source)["ok"]
+
+
+@pytest.mark.parametrize("equation", [
+    '"Fillet1" = "suppressed"', '"Fillet1" = "Unsuppressed"',
+    '"Fillet1" = IIF ( "D1@Sketch1" > 10 , "unsuppressed" , "suppressed" )',
+    '"Bolt-1" = if("D1@Sketch1" = 10, "suppressed", "unsuppressed")',
+])
+def test_suppression_equations_are_healthy(source, equation):
+    session, model, path = source
+    model.Parameter = lambda name: object() if name == "D1@Sketch1" else None
+    model.equations.texts = ['"D1@Sketch1" = 20', equation]
+    result = diagnose(session, path)
+    assert result["healthy"], result["issues"]
+
+
+def test_suppression_equation_still_reports_a_missing_driving_dimension(source):
+    session, model, path = source
+    model.equations.texts = ['"Fillet1" = IIF("D1@Gone" > 1, "suppressed", "unsuppressed")']
+    error, = diagnose(session, path)["errors"]
+    assert error["code"] == "EQUATION_ERROR" and error["missing_references"] == ["D1@Gone"]
+
+
+def test_disabled_equation_is_skipped(source):
+    session, model, path = source
+    model.equations.texts = ['"D1@Deleted" = 10']
+    model.equations.disabled = {0}
+    assert diagnose(session, path)["healthy"]
+
+
+def test_native_equation_status_is_reported_once(source):
+    session, model, path = source
+    model.Parameter = lambda name: object()
+    model.equations.texts = ['"D1@Sketch1" = 1', '"D2@Sketch1" = 2', '"D3@Sketch1" = 3']
+
+    def value(index):
+        model.equations.Status = -1
+        return 1.0
+    model.equations.Value = value
+    assert [item["code"] for item in diagnose(session, path)["errors"]] == ["EQUATION_ERROR"]
+
+
+def test_repair_plans_never_run_out(source):
+    session, _, path = source
+    plans = RepairPlans()
+    ids = [plans.plan(session, path)["plan_id"] for _ in range(128)]
+    assert plans.apply(session, ids[5])["status"] == "completed"
+    newest = plans.plan(session, path)["plan_id"]
+    assert len(plans._plans) == 128 and ids[5] not in plans._plans and ids[0] in plans._plans
+    plans.plan(session, path)
+    assert ids[0] not in plans._plans and ids[1] in plans._plans and newest in plans._plans
+    with pytest.raises(DiagnosticError, match="REPAIR_PLAN_UNKNOWN") as caught:
+        plans.apply(session, ids[0])
+    assert caught.value.mutation_started is False

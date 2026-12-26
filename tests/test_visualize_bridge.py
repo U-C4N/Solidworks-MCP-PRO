@@ -652,3 +652,54 @@ def test_non_native_route_never_uses_windows_renderer_process_guard(tmp_path, mo
     monkeypatch.setattr(renderer_process, "wait_for_renderer_idle", lambda: pytest.fail("mock renderer must stay offline"))
     result = bridge.render(FakeApplication(), tmp_path / "run", width=64, height=64)
     assert result["ok"] and result["renderer_process_guards"] == {}
+
+
+def test_successful_export_removes_its_scratch_folder_and_failed_one_keeps_it(tmp_path, monkeypatch):
+    from solidworks_mcp_pro import visualize_macro
+
+    app = _native_route_double(monkeypatch)
+
+    def export(actual_app, target, mode, scratch):
+        (scratch / "pro.swb").write_text("macro")
+        if target.stem == "good":
+            target.write_bytes(b"native-project")
+        elif target.stem == "macro":
+            raise visualize_macro.VisualizeMacroError("VISUALIZE_MACRO_INCOMPLETE", "x" * 900, mutation_started=True)
+        return {"accepted": True, "macro_path": str(scratch / "pro.swb"), "marker_path": str(scratch / "pro.result")}
+
+    monkeypatch.setattr(visualize_macro, "export_on_ui", export)
+    result = bridge.export_project(app, tmp_path / "good.svpj", "part")
+    assert result["ok"] and sorted(p.name for p in tmp_path.iterdir()) == ["good.svpj"]
+    assert "macro_path" not in result["macro_evidence"]
+    for name, code in (("missing", "PROJECT_OUTPUT_MISSING"), ("macro", "VISUALIZE_MACRO_INCOMPLETE")):
+        with pytest.raises(RuntimeError, match=code) as caught:
+            bridge.export_project(app, tmp_path / f"{name}.svpj", "part")
+        assert caught.value.mutation_started is not False
+        kept = Path(caught.value.scratch_directory)
+        assert (kept / "pro.swb").is_file() and str(kept) in str(caught.value)[:500]
+
+
+def test_render_errors_carry_false_only_before_the_renderer_started(tmp_path, monkeypatch):
+    from solidworks_mcp_pro import renderer_process, visualize_macro
+
+    app = _native_route_double(monkeypatch)
+    busy = {"ok": False, "code": "VISUALIZE_RENDERER_BUSY", "elapsed_ms": 1}
+    monkeypatch.setattr(renderer_process, "wait_for_renderer_idle", lambda: busy)
+    with pytest.raises(bridge.VisualizeError) as caught:
+        bridge.render(app, tmp_path / "before", width=64, height=64)
+    assert caught.value.mutation_started is False
+    results = iter([{"ok": True, "elapsed_ms": 1}, busy])
+    monkeypatch.setattr(renderer_process, "wait_for_renderer_idle", lambda: next(results))
+
+    def macro(actual_app, folder):
+        Image.new("RGB", (64, 64), "blue").save(folder / "render.png")
+        return {"accepted": True}
+    monkeypatch.setattr(visualize_macro, "render_on_ui", macro)
+    with pytest.raises(bridge.VisualizeError) as caught:
+        bridge.render(app, tmp_path / "after", width=64, height=64)
+    assert caught.value.code == "VISUALIZE_RENDERER_BUSY" and caught.value.mutation_started is True
+
+
+def test_uniform_addin_render_is_flagged_for_review(tmp_path):
+    result = bridge.render(FakeApplication(), tmp_path / "run", width=64, height=64)
+    assert result["content_uniform"] is True and result["visual_review_required"] is True and result["warnings"]

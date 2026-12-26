@@ -16,6 +16,7 @@ from typing import Any, Awaitable, Callable
 
 from .camera_bridge import STANDARD_VIEWS, _document_file
 from .pose_bridge import _vector
+from ._bridge_common import flag_uniform_images
 from .visualize_bridge import _verify_images
 
 
@@ -120,6 +121,7 @@ async def run_render_job(
     pose_snapshot = []
     pose_attempted = False
     cancelled = False
+    changes_started = 0
 
     async def stage(name, awaitable, *, restoring=False, allow_failure=False):
         nonlocal cancelled
@@ -204,15 +206,18 @@ async def run_render_job(
             captured = await stage("camera_capture", backend.camera_state("capture", document_path=document_path))
             camera_snapshot = captured["state"]
             if colors:
+                changes_started += 1
                 color_result = await stage("colorize", backend.colorize(
                     document_path=document_path, assignments=colors, dry_run=False, **edit))
                 result["color_changes"] = color_result
                 result["changes_may_remain"] = color_result.get("mutation_attempted", True)
             if poses:
                 pose_attempted = True
+                changes_started += 1
                 await stage("pose", backend.animation("pose", document_path=document_path,
                                                        transforms=poses, dry_run=False, _exact_active=True,
                                                        **edit))
+            changes_started += 2  # The view changes and the renderer starts.
             await stage("camera", backend.visualize("configure_camera", document_path=document_path,
                                                     action="apply", view=view, fit=True, _exact_active=True))
             preview = await render("preview", preview_settings)
@@ -220,12 +225,23 @@ async def run_render_job(
             final = await render("final", final_settings)
             result.update(ok=True, status="completed", images=final["images"],
                           verification="Native decoded PNG dimensions and hashes; visual quality requires review.")
+            flag_uniform_images(result, preview["images"] + final["images"])
+            warnings[:0] = result.pop("warnings", [])
     except asyncio.CancelledError:
         cancelled = True
         result.update(status="indeterminate", code="RENDER_JOB_CANCELLED")
     except Exception as exc:
         result.update(ok=False, status="failed", code=getattr(exc, "code", "RENDER_JOB_FAILED"), error=str(exc),
                       failed_stage=stages[-1]["stage"] if stages else "validate")
+        if not stages and isinstance(exc, ValueError):
+            result["code"] = "INVALID_ARGUMENT"
+        refusal = exc.result if isinstance(exc, RenderJobError) and isinstance(exc.result, dict) else {}
+        refused = refusal.get("mutation_started", getattr(exc, "mutation_started", None)) is False
+        if refused and changes_started == 1:
+            # The first change was turned down before it began: nothing to undo.
+            changes_started, pose_attempted = 0, False
+        if getattr(exc, "outcome_may_be_indeterminate", False):
+            result.update(status="indeterminate", outcome_may_be_indeterminate=True)
         if isinstance(exc, RenderJobError) and exc.result is not None:
             result["failure"] = exc.result
             if isinstance(exc.result, dict):
@@ -265,6 +281,9 @@ async def run_render_job(
         if failed_cleanup:
             result.update(ok=False, status="indeterminate", code="RENDER_STATE_RESTORE_FAILED",
                           outcome_may_be_indeterminate=True)
+        if not result["ok"]:
+            # Explicit, because a code such as RENDERER_BUSY alone would read as "nothing changed".
+            result["mutation_started"] = changes_started > 0 or result.get("outcome_may_be_indeterminate") is True
         result["duration_ms"] = round((time.perf_counter() - started) * 1000, 3)
         if warnings:
             result["warnings"] = warnings

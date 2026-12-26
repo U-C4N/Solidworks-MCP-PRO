@@ -15,26 +15,17 @@ https://help.solidworks.com/2022/english/api/sldworksapi/SolidWorks.Interop.sldw
 from __future__ import annotations
 
 import math
-import os
 import stat
 import struct
 from array import array
 from pathlib import Path
 from typing import Any
 
-
-class SceneError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
+from ._bridge_common import BridgeError, same_file as _same_file, typed as _typed
 
 
-def _typed(obj: Any, interface: str) -> Any:
-    if obj is None or not hasattr(obj, "_oleobj_"):
-        return obj
-    from .native import binding
-
-    return binding.wrap(obj, getattr(binding.module(), interface))
+class SceneError(BridgeError):
+    """A scene request was refused before any native change."""
 
 
 def _file(value: Any, suffixes: tuple[str, ...], label: str) -> Path:
@@ -46,13 +37,6 @@ def _file(value: Any, suffixes: tuple[str, ...], label: str) -> Path:
             or not path.is_file() or path.stat().st_size == 0):
         raise SceneError("INVALID_ARGUMENT", f"{label} must be an existing local {suffixes} file: {value!r}.")
     return path
-
-
-def _same_file(actual: str, expected: str | Path) -> bool:
-    try:
-        return os.path.samefile(actual, expected)
-    except (OSError, ValueError):
-        return False
 
 
 def _scene(model: Any) -> Any:
@@ -267,8 +251,8 @@ def apply(
             raise SceneError("DOCUMENT_MISMATCH", "Active document does not match document_path.")
         if model.GetType() not in (1, 2):
             raise SceneError("MODEL_REQUIRED", "A saved part or assembly is required.")
-        if (model.IsOpenedReadOnly() or model.IsOpenedViewOnly()
-                or not path.stat().st_mode & stat.S_IWRITE):
+        if not dry_run and (model.IsOpenedReadOnly() or model.IsOpenedViewOnly()
+                            or not path.stat().st_mode & stat.S_IWRITE):
             raise SceneError("DOCUMENT_READ_ONLY", "Target document is read-only or view-only.")
         stage = "scene_and_light_readback"
         extension = _typed(model.Extension, "IModelDocExtension")

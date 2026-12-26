@@ -9,20 +9,20 @@ this is an installed executable integration, not a documented COM API.
 from __future__ import annotations
 
 import copy
-import ctypes
-import hashlib
 import io
 import math
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import subprocess
-import sys
-import threading
 import time
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
 import zipfile
+
+from ._bridge_common import BridgeError, flag_uniform_images, image_content, renderer_snapshot, sha256_file
+from .native.preference_guard import state_path
+from .storage import exclusive_file
 
 
 RENDERER_PATH = Path(r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS Visualize\OfflineRenderer.exe")
@@ -30,7 +30,7 @@ MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_XML_BYTES = 16 * 1024 * 1024
 RENDER_TIMEOUT_SECONDS = 1800
-_LOCK = threading.Lock()
+MAX_RENDER_TIMEOUT_SECONDS = 21600
 _XSI = "{http://www.w3.org/2001/XMLSchema-instance}type"
 _ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 CAMERA_FIELDS = (
@@ -43,15 +43,22 @@ CAMERA_FIELDS = (
 )
 
 
-class ProjectRenderError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        self.code = code
-        super().__init__(f"{code}: {message}")
+class ProjectRenderError(BridgeError):
+    """A refusal before the renderer started unless mutation_started says otherwise."""
 
 
-def _sha(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+_sha = sha256_file
+
+
+def _lock_path() -> Path:
+    """One lock for every server process of this user, next to its other state."""
+    return state_path().parent / "render.lock"
+
+
+def render_timeout(width: int, height: int, passes: int) -> float:
+    """30 minutes per 500 passes of a Full HD image, within 30 minutes and 6 hours."""
+    scaled = RENDER_TIMEOUT_SECONDS * width * height * passes / (1920 * 1080 * 500)
+    return min(MAX_RENDER_TIMEOUT_SECONDS, max(RENDER_TIMEOUT_SECONDS, scaled))
 
 
 def _project_path(value: str | Path, label: str) -> Path:
@@ -337,46 +344,13 @@ def _prepare_project(source: Path, target: Path, reference: Path | None,
 
 def _running_renderers() -> list[dict]:
     """Read the Windows process snapshot; no COM or shell subprocesses."""
-    if sys.platform != "win32":
-        raise ProjectRenderError("WINDOWS_REQUIRED", "Native Visualize rendering requires Windows.")
-    from ctypes import wintypes
-
-    class ProcessEntry(ctypes.Structure):
-        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
-                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
-                    ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    for name in ("Process32FirstW", "Process32NextW"):
-        function = getattr(kernel, name)
-        function.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
-        function.restype = wintypes.BOOL
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel.CloseHandle.restype = wintypes.BOOL
-    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)
-    if snapshot in (None, ctypes.c_void_p(-1).value):
-        raise ProjectRenderError("PROCESS_INSPECTION_FAILED", "Cannot inspect renderer process state.")
-    found = []
     try:
-        entry = ProcessEntry()
-        entry.dwSize = ctypes.sizeof(entry)
-        more = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
-        while more:
-            if entry.szExeFile.casefold() in {"offlinerenderer.exe", "offlinerendererconsole.exe"}:
-                found.append({"pid": entry.th32ProcessID, "name": entry.szExeFile})
-            more = kernel.Process32NextW(snapshot, ctypes.byref(entry))
-        if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
-            raise ProjectRenderError("PROCESS_INSPECTION_FAILED", "Windows process enumeration did not complete.")
-    finally:
-        kernel.CloseHandle(snapshot)
-    return found
+        return renderer_snapshot({"offlinerenderer.exe", "offlinerendererconsole.exe"})
+    except BridgeError as exc:
+        raise ProjectRenderError(exc.code, exc.message) from exc
 
 
-def _launch(argv: list[str], directory: Path) -> dict:
+def _launch(argv: list[str], directory: Path, timeout: float) -> dict:
     with (directory / "renderer.stdout.log").open("xb") as stdout, \
             (directory / "renderer.stderr.log").open("xb") as stderr:
         startup = None
@@ -384,21 +358,30 @@ def _launch(argv: list[str], directory: Path) -> dict:
             startup = subprocess.STARTUPINFO()
             startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startup.wShowWindow = subprocess.SW_HIDE
-        process = subprocess.Popen(argv, cwd=str(RENDERER_PATH.parent), shell=False,
-                                   stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), startupinfo=startup)
         try:
-            code = process.wait(timeout=RENDER_TIMEOUT_SECONDS)
+            process = subprocess.Popen(argv, cwd=str(RENDERER_PATH.parent), shell=False,
+                                       stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), startupinfo=startup)
+        except OSError as exc:
+            raise ProjectRenderError("RENDERER_LAUNCH_FAILED", f"The native renderer did not start: {exc}") from exc
+        try:
+            code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             # Only the owned standalone renderer is stopped; never SOLIDWORKS
             # or another render process. The source CAD/SVPJ is not open here.
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=10)
-            raise ProjectRenderError("RENDER_TIMEOUT", "Owned native renderer exceeded its time limit.") from exc
+            outcome = f"and could not be stopped; process {process.pid} may still be running."
+            for stop in (process.terminate, process.kill):
+                try:
+                    stop()
+                    process.wait(timeout=10)
+                    outcome = "and was stopped."
+                    break
+                except (subprocess.TimeoutExpired, OSError):
+                    continue
+            error = ProjectRenderError("RENDER_TIMEOUT", f"Owned native renderer exceeded its {timeout:.0f} s limit {outcome}",
+                                       mutation_started=True)
+            error.outcome_may_be_indeterminate = True
+            raise error from exc
     return {"pid": process.pid, "exit_code": code}
 
 
@@ -422,10 +405,11 @@ def _verify_image(directory: Path, width: int, height: int) -> dict:
             image.verify()
         with Image.open(path) as image:
             image.load()
+            content = image_content(image)
     except (OSError, ValueError) as exc:
         raise ProjectRenderError("INVALID_RENDER_OUTPUT", "Native image cannot be decoded.") from exc
     return {"path": str(path), "width": width, "height": height, "format": "png",
-            "mime_type": "image/png", "bytes": path.stat().st_size, "sha256": _sha(path)}
+            "mime_type": "image/png", "bytes": path.stat().st_size, "sha256": _sha(path), **content}
 
 
 def render(project_path: str | Path, output_directory: str | Path, *,
@@ -463,37 +447,47 @@ def render(project_path: str | Path, output_directory: str | Path, *,
     output = output.parent.resolve(strict=True) / output.name
     if not RENDERER_PATH.is_file() or RENDERER_PATH.is_symlink():
         raise ProjectRenderError("RENDERER_NOT_INSTALLED", "The fixed native OfflineRenderer.exe was not found.")
-    if not _LOCK.acquire(blocking=False):
-        raise ProjectRenderError("RENDERER_BUSY", "Another project render is active in this process.")
     started = time.perf_counter()
-    try:
+    with exclusive_file(_lock_path()) as held:
+        if not held:
+            raise ProjectRenderError("RENDERER_BUSY", "Another project render is active in this or another server process.")
         before = _running_renderers()
         if before:
             raise ProjectRenderError("RENDERER_BUSY", f"A native renderer is already running: {before}.")
-        output.mkdir()
         copied_project = output / "scene.svpj"
-        provenance = _prepare_project(source, copied_project, reference, ground_reflections, ground_shadows,
-                                      position, target, vertical_fov_deg, width, height)
-        prepared = time.perf_counter()
-        # Check again after copying: never intentionally overlap an external
-        # render that started during package preparation.
-        if _running_renderers():
-            raise ProjectRenderError("RENDERER_BUSY", "A native renderer started during preparation.")
-        argv = [str(RENDERER_PATH), "-file", str(copied_project), "-out", str(output / "render.png"),
-                "-res", str(width), str(height), "-frames", str(passes), "-renderer", "Accurate"]
-        if denoiser:
-            argv.append("-denoise")
-        process = _launch(argv, output)
-        rendered = time.perf_counter()
-        after = _running_renderers()
-        if after:
-            raise ProjectRenderError("RENDERER_STILL_ACTIVE", f"Native renderer still active after process exit: {after}.")
-        if process["exit_code"] != 0:
-            raise ProjectRenderError("NATIVE_RENDER_FAILED", f"Renderer exited with {process['exit_code']}; see owned log files.")
-        image = _verify_image(output, width, height)
-        copied_project_sha = _sha(copied_project)
+        output.mkdir()
+        try:
+            provenance = _prepare_project(source, copied_project, reference, ground_reflections, ground_shadows,
+                                          position, target, vertical_fov_deg, width, height)
+            prepared = time.perf_counter()
+            # Check again after copying: never intentionally overlap an external
+            # render that started during package preparation.
+            if _running_renderers():
+                raise ProjectRenderError("RENDERER_BUSY", "A native renderer started during preparation.")
+            argv = [str(RENDERER_PATH), "-file", str(copied_project), "-out", str(output / "render.png"),
+                    "-res", str(width), str(height), "-frames", str(passes), "-renderer", "Accurate"]
+            if denoiser:
+                argv.append("-denoise")
+            process = _launch(argv, output, render_timeout(width, height, passes))
+        except ProjectRenderError as exc:
+            if exc.mutation_started is False:
+                # Nothing was rendered, so leave no half-prepared folder behind.
+                shutil.rmtree(output, ignore_errors=True)
+            raise
+        try:
+            rendered = time.perf_counter()
+            after = _running_renderers()
+            if after:
+                raise ProjectRenderError("RENDERER_STILL_ACTIVE", f"Native renderer still active after process exit: {after}.")
+            if process["exit_code"] != 0:
+                raise ProjectRenderError("NATIVE_RENDER_FAILED", f"Renderer exited with {process['exit_code']}; see owned log files.")
+            image = _verify_image(output, width, height)
+            copied_project_sha = _sha(copied_project)
+        except ProjectRenderError as exc:
+            exc.mutation_started = True
+            raise
         completed = time.perf_counter()
-        return {"ok": True, "project_path": str(copied_project), "project_sha256": copied_project_sha,
+        result = {"ok": True, "project_path": str(copied_project), "project_sha256": copied_project_sha,
                 **provenance, "images": [image],
                 "renderer": {"path": str(RENDERER_PATH), **process, "processes_before": before,
                              "processes_after": after, "argv": argv, "native_execution": True},
@@ -502,5 +496,5 @@ def render(project_path: str | Path, output_directory: str | Path, *,
                                "verify_output": round((completed-rendered)*1000, 3),
                                "total": round((completed-started)*1000, 3)},
                 "timing_scope": "Monotonic bridge wall time; includes native process startup and output. Not GPU kernel time."}
-    finally:
-        _LOCK.release()
+        flag_uniform_images(result, [image])
+        return result

@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 from pathlib import Path
 import time
 from typing import Callable
 
+from ._bridge_common import flag_uniform_images, image_content, sha256_file
 from .storage import CadLease
 
 
@@ -42,9 +42,7 @@ def _same_document(left, right) -> bool:
     return same_object(left, right)
 
 
-def _sha(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+_sha = sha256_file
 
 
 class _ScratchFixture:
@@ -160,13 +158,14 @@ def verify_render_image(response: dict, output_directory: Path, width: int, heig
         with Image.open(path) as image:
             image.load()
             mode = image.mode
+            content = image_content(image)
     except (OSError, ValueError) as exc:
         raise RenderValidationError("RENDER_OUTPUT_INVALID", "PNG cannot be fully decoded.") from exc
     digest = _sha(path)
     if reported.get("sha256") not in (None, digest):
         raise RenderValidationError("RENDER_OUTPUT_CHANGED", "PNG hash changed after the renderer reported it.")
     return {"path": str(path), "format": "PNG", "width": width, "height": height,
-            "mode": mode, "bytes": size, "sha256": digest, "alpha_tested": False}
+            "mode": mode, "bytes": size, "sha256": digest, "alpha_tested": False, **content}
 
 
 async def validate_render_live(
@@ -273,7 +272,13 @@ async def validate_render_live(
                     raise RenderValidationError("RENDER_ROUTE_UNVERIFIED", "Native project execution is not reported.")
                 evidence["execution"] = "native_offline_renderer_project_copy"
             image = verify_render_image(result, output / "render", width, height)
-            evidence.update(render_verified=True, images=[image], status="passed", ok=True)
+            evidence["images"] = [image]
+            flag_uniform_images(evidence, [image])
+            if evidence["content_uniform"]:
+                evidence.update(ok=False, status="needs_review", code="RENDER_CONTENT_UNIFORM",
+                                error=evidence["warnings"][0])
+                return
+            evidence.update(render_verified=True, status="passed", ok=True)
             evidence[f"{route}_render_verified"] = True
             evidence["macro_render_verified"] = evidence["execution"] == "solidworks_in_process_macro"
 

@@ -7,13 +7,15 @@ Do not cancel/kill the worker while Render() is running. See docs/research.md.
 
 from __future__ import annotations
 
-import hashlib
 import ntpath
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
+
+from ._bridge_common import BridgeError, flag_uniform_images, image_content, sha256_file
 
 
 PROG_ID = "SolidWorks.Visualize.Implementation.VisualizeAddin"
@@ -29,12 +31,8 @@ LOAD_CODES = {
 }
 
 
-class VisualizeError(RuntimeError):
+class VisualizeError(BridgeError):
     """A failure with a stable, agent-readable code."""
-
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
 
 
 def _client_apartment() -> dict:
@@ -249,21 +247,24 @@ def _verify_images(folder: Path, image_format: str, width: int, height: int) -> 
             continue
         # The renderer is local, but do not follow a filesystem link outside this job.
         if not path.resolve().is_relative_to(folder.resolve()):
-            raise VisualizeError("RENDER_OUTPUT_INVALID", "An output file resolves outside the job directory.")
+            raise VisualizeError("RENDER_OUTPUT_INVALID", "An output file resolves outside the job directory.",
+                                 mutation_started=True)
         try:
             with Image.open(path) as image:
                 image.verify()
             with Image.open(path) as image:
                 image.load()
                 size, actual_format = image.size, image.format
+                content = image_content(image)
             if size != (width, height) or actual_format != image_format.upper():
                 raise ValueError(f"Expected {width}x{height} {image_format}, got {size} {actual_format}.")
         except Exception as exc:
-            raise VisualizeError("RENDER_OUTPUT_INVALID", f"Cannot verify {path.name}: {exc}") from exc
-        images.append({"path": str(path), "bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                       "width": width, "height": height, "mime_type": f"image/{image_format}"})
+            raise VisualizeError("RENDER_OUTPUT_INVALID", f"Cannot verify {path.name}: {exc}", mutation_started=True) from exc
+        images.append({"path": str(path), "bytes": path.stat().st_size, "sha256": sha256_file(path),
+                       "width": width, "height": height, "mime_type": f"image/{image_format}", **content})
     if not images:
-        raise VisualizeError("RENDER_OUTPUT_MISSING", "Visualize returned without a decodable output image; no success is claimed.")
+        raise VisualizeError("RENDER_OUTPUT_MISSING", "Visualize returned without a decodable output image; no success is claimed.",
+                             mutation_started=True)
     return images
 
 
@@ -323,6 +324,7 @@ def render(
     folder.mkdir(parents=True, exist_ok=True)
     result = None
     error = None
+    native_started = False
     restore_failures = []
     try:
         for key, value in changes.items():
@@ -339,11 +341,13 @@ def render(
             # P2M conversion uses WPF/OLE and needs SOLIDWORKS' in-process STA.
             from .visualize_macro import render_on_ui
             client_apartment = _client_apartment()
+            native_started = True
             macro_evidence = render_on_ui(sw_app, folder)
             macro_evidence["client_apartment"] = client_apartment
             accepted = macro_evidence["accepted"]
             execution = "solidworks_in_process_macro"
         else:
+            native_started = True
             accepted = manager.Render()
         verify_started = time.perf_counter()
         timings["native_render"] = round((verify_started - render_started) * 1000, 3)
@@ -360,7 +364,10 @@ def render(
                   "output_dir": str(folder), "images": images, "passes": passes, "denoiser": denoiser,
                   "execution": execution, "macro_evidence": macro_evidence, "renderer_process_guards": process_guards,
                   "verification": "Decoded image format and dimensions, file size and SHA-256; scene fidelity needs visual review."}
+        flag_uniform_images(result, images)
     except Exception as exc:
+        if native_started and isinstance(exc, BridgeError):
+            exc.mutation_started = True
         error = exc
     finally:
         restore_started = time.perf_counter()
@@ -375,7 +382,7 @@ def render(
     if restore_failures:
         raise VisualizeError("RENDER_SETTINGS_RESTORE_FAILED",
                              f"Some Visualize settings were not restored: {restore_failures}. "
-                             f"Render error: {error}. Output directory: {folder}.")
+                             f"Render error: {error}. Output directory: {folder}.", mutation_started=True)
     if error is not None:
         raise error
     timings["bridge_total"] = round((time.perf_counter() - started) * 1000, 3)
@@ -397,10 +404,26 @@ def open_project(sw_app: Any, path: str) -> dict:
     manager = _manager(sw_app, version2=True)
     accepted = manager.LaunchVisualize(str(project))
     if accepted is not None and (type(accepted) is not int or accepted != 0):
-        raise VisualizeError("VISUALIZE_LAUNCH_UNEXPECTED_RESULT", "LaunchVisualize returned an unexpected value; project loading is unverified.")
+        raise VisualizeError("VISUALIZE_LAUNCH_UNEXPECTED_RESULT", "LaunchVisualize returned an unexpected value; project loading is unverified.",
+                             mutation_started=True)
     return {"ok": True, "status": "launch_requested", "project_path": str(project),
             "api": "IVisualizeAddinManager2.LaunchVisualize", "project_loaded": None,
             "verification": "The native Visualize API returned without an HRESULT error. Project loading is not independently verified."}
+
+
+def _require_project(target: Path) -> None:
+    if not target.is_file() or target.stat().st_size == 0:
+        raise VisualizeError("PROJECT_OUTPUT_MISSING", "Visualize did not create a non-empty SVPJ file.",
+                             mutation_started=True)
+
+
+def _export_failure(exc: Exception, scratch: Path) -> BridgeError:
+    """The same failure, naming the kept macro folder first so truncation cannot drop it."""
+    code, message = (exc.code, exc.message) if isinstance(exc, BridgeError) else ("PROJECT_EXPORT_FAILED", str(exc))
+    failure = (type(exc) if isinstance(exc, BridgeError) else VisualizeError)(
+        code, f"Macro files are kept in {scratch}. {message}", mutation_started=True)
+    failure.scratch_directory = str(scratch)
+    return failure
 
 
 def export_project(sw_app: Any, path: Path, grouping: str = "appearance") -> dict:
@@ -425,9 +448,18 @@ def export_project(sw_app: Any, path: Path, grouping: str = "appearance") -> dic
             client_apartment = _client_apartment()
             scratch = target.parent / ("pro_visualize_export_" + uuid4().hex)
             scratch.mkdir(exist_ok=False)
-            macro_evidence = export_on_ui(sw_app, target, GROUPING[grouping], scratch)
-            if macro_evidence.get("accepted") is not True:
-                raise VisualizeError("PROJECT_EXPORT_NOT_ACCEPTED", "The fixed export macro did not report verified acceptance.")
+            try:
+                macro_evidence = export_on_ui(sw_app, target, GROUPING[grouping], scratch)
+                if macro_evidence.get("accepted") is not True:
+                    raise VisualizeError("PROJECT_EXPORT_NOT_ACCEPTED", "The fixed export macro did not report verified acceptance.")
+                _require_project(target)
+            except Exception as exc:
+                raise _export_failure(exc, scratch) from exc
+            shutil.rmtree(scratch, ignore_errors=True)
+            if not scratch.exists():
+                # These named files inside the removed scratch folder.
+                macro_evidence = {key: value for key, value in macro_evidence.items()
+                                  if key not in {"macro_path", "marker_path"}}
             macro_evidence["client_apartment"] = client_apartment
             execution = "solidworks_in_process_macro"
         else:
@@ -438,10 +470,9 @@ def export_project(sw_app: Any, path: Path, grouping: str = "appearance") -> dic
         api = "IVisualizeAddinManager.Save"
     else:
         raise VisualizeError("VISUALIZE_VERSION_UNSUPPORTED", "Explicit part/no grouping export requires SOLIDWORKS 2026+. Use appearance on 2025.")
-    if not target.is_file() or target.stat().st_size == 0:
-        raise VisualizeError("PROJECT_OUTPUT_MISSING", "Visualize did not create a non-empty SVPJ file.")
+    _require_project(target)
     return {"ok": True, "path": str(target), "bytes": target.stat().st_size,
-            "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+            "sha256": sha256_file(target),
             "grouping": grouping if major >= 34 else "legacy_default", "requested_grouping": grouping, "api": api,
             "execution": execution, "macro_evidence": macro_evidence,
             "verification": "Non-empty exported file and SHA-256; reopen in Visualize for scene acceptance."}

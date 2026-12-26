@@ -10,11 +10,11 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from ._bridge_common import BridgeError
 
-class VisualizeMacroError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
+
+class VisualizeMacroError(BridgeError):
+    """A refusal before the macro ran unless mutation_started says otherwise."""
 
 
 def _vba_string(value: str) -> str:
@@ -112,18 +112,20 @@ def invoke(sw_app, action: str, scratch_dir: Path, *, project_path: Path | None 
     lines = []
     if marker.is_file():
         if marker.stat().st_size > 65536:
-            raise VisualizeMacroError("MACRO_RESULT_INVALID", f"Macro result exceeds 64 KiB: {marker}")
+            raise VisualizeMacroError("MACRO_RESULT_INVALID", f"Macro result exceeds 64 KiB: {marker}",
+                                      mutation_started=True)
         lines = marker.read_bytes().decode("mbcs" if os.name == "nt" else "utf-8", errors="replace").splitlines()
     details = f"RunMacro2={returned!r}; exception={run_error!r}; marker={lines[-8:]!r}; macro={macro}"
     if (run_error is not None or not isinstance(returned, (tuple, list)) or len(returned) != 2
             or returned[0] is not True or type(returned[1]) is not int or returned[1] != 0):
-        raise VisualizeMacroError("VISUALIZE_MACRO_RUN_FAILED", details)
+        raise VisualizeMacroError("VISUALIZE_MACRO_RUN_FAILED", details, mutation_started=True)
     expected = "RENDER_TRUE" if action == "render" else "EXPORT_RETURNED"
     if (not lines or lines[0] != "START|" + nonce or lines[-1] != "DONE|" + nonce
             or expected not in lines or any(line.startswith(("ERROR|", "FAILED|")) for line in lines)):
-        raise VisualizeMacroError("VISUALIZE_MACRO_INCOMPLETE", details)
+        raise VisualizeMacroError("VISUALIZE_MACRO_INCOMPLETE", details, mutation_started=True)
     if action == "export" and (not project.is_file() or project.stat().st_size == 0):
-        raise VisualizeMacroError("VISUALIZE_MACRO_OUTPUT_MISSING", f"The macro returned without a nonempty project: {project}")
+        raise VisualizeMacroError("VISUALIZE_MACRO_OUTPUT_MISSING", f"The macro returned without a nonempty project: {project}",
+                                  mutation_started=True)
     return {"ok": True, "accepted": True, "execution": "solidworks_macro", "action": action,
             "macro_path": str(macro), "marker_path": str(marker), "run_macro_error": returned[1],
             "verification": "RunMacro2 succeeded and the unique fixed-macro completion marker matched; output verification is separate."}

@@ -533,3 +533,11 @@ def test_named_light_can_gain_new_id_when_scene_is_inserted(setup):
     assert result["after"]["lights"][3]["disabled"] is True
     assert result["after"]["lights"][3]["render_enabled"] is False
     assert all(not item["disabled"] for item in result["after"]["lights"][:3])
+
+
+@pytest.mark.parametrize("field", ["read_only", "view_only"])
+def test_dry_run_inspects_a_read_only_document(setup, field):
+    app, path, scene, _ = setup
+    setattr(app.ActiveDoc, field, True)
+    result = bridge.apply(app, path, scene, dry_run=True)
+    assert result["ok"] and not result["mutation_attempted"] and result["before"]["lights"]

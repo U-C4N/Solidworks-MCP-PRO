@@ -9,11 +9,11 @@ import ntpath
 from pathlib import Path
 import re
 
+from ._bridge_common import BridgeError
 
-class VisualizeLaunchError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
+
+class VisualizeLaunchError(BridgeError):
+    """A project path was refused before Visualize was asked to open it."""
 
 
 def _local_absolute(value: str) -> None:

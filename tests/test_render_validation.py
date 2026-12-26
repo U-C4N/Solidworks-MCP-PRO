@@ -85,7 +85,7 @@ class Session:
 def write_png(directory, width, height):
     directory.mkdir()
     path = directory / "probe.png"
-    Image.new("RGB", (width, height), (32, 100, 210)).save(path)
+    Image.linear_gradient("L").resize((width, height)).convert("RGB").save(path)
     return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
@@ -339,3 +339,19 @@ def test_cli_requires_live_before_invoking_any_probe(monkeypatch):
 ])
 def test_cli_cannot_succeed_for_unverified_or_incomplete_acceptance(evidence):
     assert validation_exit_code(evidence) == 1
+
+
+async def test_uniform_frame_needs_review_and_never_exits_zero(tmp_path):
+    source = tmp_path / "source.svpj"
+    source.write_bytes(b"source")
+
+    def render(**kwargs):
+        image = write_png(kwargs["output_directory"], kwargs["width"], kwargs["height"])
+        Image.new("RGB", (kwargs["width"], kwargs["height"]), (0, 0, 0)).save(image["path"])
+        return {"ok": True, "renderer": {"native_execution": True}, "images": [{"path": image["path"]}]}
+
+    result = await validate_render_live(tmp_path / "blank", route="project", project_path=source,
+        project_renderer=render, lease_factory=nullcontext)
+    assert result["content_uniform"] is True and result["visual_review_required"] is True
+    assert result["status"] == "needs_review" and result["warnings"] and not result["render_verified"]
+    assert validation_exit_code(result) == 1

@@ -12,23 +12,11 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from ._bridge_common import BridgeError, same_file as _same_path, typed as _typed
 
-class AppearanceError(RuntimeError):
+
+class AppearanceError(BridgeError):
     """Preflight failure before any appearance mutation is attempted."""
-
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
-
-
-def _typed(obj: Any, interface: str) -> Any:
-    if obj is None or not hasattr(obj, "_oleobj_"):
-        return obj
-    # Use the independent session's matching early-bound SDK wrappers.
-    # Do not attach to another instance or ask default dispatch for type info.
-    from .native import binding
-
-    return binding.wrap(obj, getattr(binding.module(), interface))
 
 
 def _file(value: Any, suffix: str, label: str) -> Path:
@@ -41,10 +29,6 @@ def _file(value: Any, suffix: str, label: str) -> Path:
     if path.stat().st_size == 0:
         raise AppearanceError("INVALID_ARGUMENT", f"{label} is empty: {path}.")
     return path
-
-
-def _same_path(left: str | Path, right: str | Path) -> bool:
-    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
 
 
 def _ids(value: Any) -> tuple[int, int]:
@@ -195,8 +179,8 @@ def apply(
         if model.GetType() != 2:
             raise AppearanceError("ASSEMBLY_REQUIRED", "Only an active saved assembly supports component appearances.")
         preflight_stage = "read_only_state"
-        if (model.IsOpenedReadOnly() or model.IsOpenedViewOnly()
-                or not path.stat().st_mode & stat.S_IWRITE):
+        if not dry_run and (model.IsOpenedReadOnly() or model.IsOpenedViewOnly()
+                            or not path.stat().st_mode & stat.S_IWRITE):
             raise AppearanceError("DOCUMENT_READ_ONLY", "The target assembly is read-only or view-only.")
         preflight_stage = "assembly_interface"
         assembly = _typed(model, "IAssemblyDoc")

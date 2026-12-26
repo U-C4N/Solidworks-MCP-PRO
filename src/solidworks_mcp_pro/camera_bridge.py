@@ -12,9 +12,10 @@ connecting to SOLIDWORKS. Direction matrices use screen axes as columns.
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 from typing import Any
+
+from ._bridge_common import BridgeError, same_file as _same_path, typed as _typed
 
 
 STANDARD_VIEWS = {"front": 1, "back": 2, "left": 3, "right": 4, "top": 5,
@@ -22,18 +23,8 @@ STANDARD_VIEWS = {"front": 1, "back": 2, "left": 3, "right": 4, "top": 5,
 VIEWS = {"current", "custom", *STANDARD_VIEWS}
 
 
-class CameraError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
-
-
-def _typed(obj: Any, interface: str) -> Any:
-    if obj is None or not hasattr(obj, "_oleobj_"):
-        return obj
-    from .native import binding
-
-    return binding.wrap(obj, getattr(binding.module(), interface))
+class CameraError(BridgeError):
+    """A camera request was refused before any native change."""
 
 
 def _number(value: Any, label: str, minimum: float, maximum: float) -> float:
@@ -78,10 +69,6 @@ def _document_file(value: Any) -> Path:
             or path.suffix.lower() not in {".sldprt", ".sldasm"} or not path.is_file() or path.stat().st_size == 0):
         raise CameraError("INVALID_ARGUMENT", "document_path must be an absolute local nonempty .sldprt or .sldasm file.")
     return path
-
-
-def _same_path(left: Any, right: Path) -> bool:
-    return isinstance(left, str) and os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
 
 
 def _array(value: Any, length: int, label: str) -> list[float]:

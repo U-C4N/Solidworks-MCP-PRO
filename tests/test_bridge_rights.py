@@ -358,7 +358,6 @@ def annotations(monkeypatch):
 @pytest.mark.parametrize("operation,module,method,arguments", [
     ("render", visualize_bridge, "render", {"output_dir": "render"}),
     ("export_project", visualize_bridge, "export_project", {"path": "model.svpj"}),
-    ("render_project", project_render_bridge, "render", {"project_path": "p.svpj", "output_directory": "out"}),
 ])
 async def test_long_visualize_work_announces_six_hour_budget(monkeypatch, annotations, document, operation, module,
                                                              method, arguments):

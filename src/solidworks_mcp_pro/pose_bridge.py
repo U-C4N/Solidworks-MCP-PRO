@@ -8,23 +8,15 @@ from __future__ import annotations
 
 from array import array
 import math
-import os
 from pathlib import Path
 import stat
 from typing import Any
 
-
-class PoseError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
+from ._bridge_common import BridgeError, same_file as _same_path, typed as _typed
 
 
-def _typed(obj: Any, interface: str) -> Any:
-    if obj is None or not hasattr(obj, "_oleobj_"):
-        return obj
-    from .native import binding
-    return binding.wrap(obj, getattr(binding.module(), interface))
+class PoseError(BridgeError):
+    """A pose request was refused before any native change."""
 
 
 def _vector(value: Any, label: str, bound: float) -> list[float]:
@@ -111,13 +103,6 @@ def _transform(utility: Any, values: list[float]) -> Any:
 def _matches(actual: list[float], expected: list[float]) -> bool:
     # Absolute tolerance: 1e-9 for rotations, 1e-9 metres = 1e-6 mm for positions.
     return len(actual) == len(expected) == 16 and all(abs(a - b) <= 1e-9 for a, b in zip(actual, expected))
-
-
-def _same_path(actual: str, expected: Path) -> bool:
-    try:
-        return isinstance(actual, str) and os.path.samefile(actual, expected)
-    except (OSError, ValueError):
-        return False
 
 
 def pose(sw_app: Any, document_path: str | Path, transforms: list[dict], *, dry_run: bool = False) -> dict:

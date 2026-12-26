@@ -8,13 +8,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 import math
-import os
 from pathlib import Path
 from typing import Any
 
 from mcp import types
 
-from .camera_bridge import _typed
+from ._bridge_common import BridgeError, same_file, typed as _typed
 from .pose_bridge import _rigid
 
 
@@ -24,10 +23,8 @@ MAX_ASSERTIONS = 128
 MAX_NATIVE_ITEMS = 10000
 
 
-class DesignValidationError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
+class DesignValidationError(BridgeError):
+    """A read-only check could not run; nothing is ever changed."""
 
 
 def _number(value: Any, label: str, *, nonnegative: bool = False) -> float:
@@ -143,11 +140,7 @@ def _active(sw_app: Any, path: Path) -> Any:
     model = _typed(sw_app.ActiveDoc, "IModelDoc2")
     if model is None:
         raise DesignValidationError("NO_ACTIVE_DOCUMENT", "The requested saved document must already be active.")
-    try:
-        same = os.path.samefile(model.GetPathName(), path)
-    except (OSError, ValueError, TypeError):
-        same = False
-    if not same:
+    if not same_file(model.GetPathName(), path):
         raise DesignValidationError("DOCUMENT_MISMATCH", "The exact requested saved document must already be active.")
     if int(model.GetType()) not in (1, 2):
         raise DesignValidationError("MODEL_REQUIRED", "Design assertions require a part or assembly.")

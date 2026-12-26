@@ -14,26 +14,11 @@ import stat
 from pathlib import Path
 from typing import Any
 
-
-class AnimationError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
+from ._bridge_common import BridgeError, same_file as _same_file, typed as _typed
 
 
-def _typed(obj: Any, interface: str) -> Any:
-    if obj is None or not hasattr(obj, "_oleobj_"):
-        return obj
-    from .native import binding
-
-    return binding.wrap(obj, getattr(binding.module(), interface))
-
-
-def _same_file(left: str | Path, right: str | Path) -> bool:
-    try:
-        return os.path.samefile(left, right)
-    except (OSError, ValueError):
-        return False
+class AnimationError(BridgeError):
+    """An assembly request was refused before any native change."""
 
 
 def _name(value: Any, label: str) -> str:

@@ -43,6 +43,8 @@ READ_ONLY = {
 LOCK_FREE = frozenset({
     "pro_capabilities", "pro_operations", "pro_operation", "pro_audit_tail", "pro_tool_help",
     "pro_result", "pro_inspect_stl", "pro_preview_stl", "pro_connection_doctor",
+    # Renders a saved project in its own process, without SOLIDWORKS.
+    "pro_visualize_render_project",
 })
 ERROR_ENVELOPE = ["code", "message", "hint", "retryable", "mutation_started", "field"]
 REQUEST_KEY_LIMIT = 4096
@@ -733,7 +735,7 @@ class ProApplication:
                 values = {k: v for k, v in args.items() if k != "request_id"}
                 values["output_directory"] = str(self.store.allocate("-project-render"))
                 return self._render_artifacts(await self.backend.visualize("render_project", **values))
-            return await self.registry.run(name, lambda: self._locked(render_project), wait_seconds=0, key=key)
+            return await self.registry.run(name, render_project, wait_seconds=0, key=key)
         if name == "pro_visualize_open_project":
             return await self.registry.run(name, lambda: self._locked(lambda: self.backend.visualize(
                 "open_project", path=args["path"])))

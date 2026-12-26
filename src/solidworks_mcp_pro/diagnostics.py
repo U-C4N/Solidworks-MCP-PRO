@@ -17,17 +17,16 @@ import re
 from typing import Any
 import uuid
 
-from .animation_bridge import _same_file, _typed
+from ._bridge_common import BridgeError, same_file as _same_file, typed as _typed
 
 LIGHTWEIGHT = {1, 4}
 RESOLVED = {2, 3}
 MAX_ITEMS = 10000
+_SUPPRESSION_STATES = {"suppressed", "unsuppressed"}
 
 
-class DiagnosticError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
+class DiagnosticError(BridgeError):
+    """A refusal before any repair step unless mutation_started says otherwise."""
 
 
 def _issue(code: str, message: str, **extra) -> dict:
@@ -151,21 +150,36 @@ def _equation_records(model, report) -> list[dict]:
     count = int(manager.GetCount())
     if not 0 <= count <= MAX_ITEMS:
         raise RuntimeError("Native equation inventory exceeds its bound.")
-    records = [{"index": i, "equation": str(manager.Equation(i)), "global": bool(manager.GlobalVariable(i))}
+    records = [{"index": i, "equation": str(manager.Equation(i)), "global": bool(manager.GlobalVariable(i)),
+                "disabled": bool(manager.Suppression(i))}
                for i in range(count)]
-    variables = {names[0].lower() for record in records if record["global"]
+    variables = {names[0].lower() for record in records if record["global"] and not record["disabled"]
                  and (names := re.findall(r'"([^\"]+)"', record["equation"]))}
+    native_error = False
     for record in records:
+        if record["disabled"]:
+            continue
         names = re.findall(r'"([^\"]+)"', record["equation"])
+        # "Fillet1" = "suppressed": the left side is a feature or component, and
+        # the right side holds state words, so neither is a missing dimension.
+        suppression = any(name.lower() in _SUPPRESSION_STATES for name in names)
+        if suppression:
+            names = [name for name in names[1:] if "@" in name]
         missing = [name for name in names if name.lower() not in variables and model.Parameter(name) is None]
         record["missing_references"] = missing
-        value = float(manager.Value(record["index"]))
-        record["value"] = value if math.isfinite(value) else None
-        native_status = int(manager.Status)
-        record["native_status"] = native_status
-        if missing or not math.isfinite(value) or native_status == -1:
-            report["errors"].append(_issue("EQUATION_ERROR", "Equation has an invalid value, native error or missing reference.",
+        value = None
+        if not suppression:
+            value = float(manager.Value(record["index"]))
+            # Status belongs to the manager, not to one equation: report it once.
+            native_error = native_error or int(manager.Status) == -1
+        invalid = value is not None and not math.isfinite(value)
+        record["value"] = None if invalid else value
+        if missing or invalid:
+            report["errors"].append(_issue("EQUATION_ERROR", "Equation has an invalid value or missing reference.",
                                           target=str(record["index"]), missing_references=missing))
+    if native_error:
+        report["errors"].append(_issue("EQUATION_ERROR", "The native equation manager reports an error.",
+                                      target="equation_manager", missing_references=[]))
     return records
 
 
@@ -422,8 +436,6 @@ class RepairPlans:
                 or len(set(components)) != len(components)
                 or (bool(components) != ("resolve" in actions))):
             raise DiagnosticError("INVALID_ARGUMENT", "resolve requires explicitly named unique components; omit them for other actions.")
-        if len(self._plans) >= self.max_plans:
-            raise DiagnosticError("REPAIR_PLAN_CAPACITY", "Process-local repair plan capacity reached.")
         report = diagnose(session, path)
         disconnected = not report["ok"] and any(item["code"] in {"NOT_CONNECTED", "CONNECTION_UNAVAILABLE"}
                                                 for item in report["errors"])
@@ -456,6 +468,10 @@ class RepairPlans:
                       "Post-repair diagnosis reports actual remaining errors and unknown checks."],
                   "mutation_attempted": False, "saved": False, "idempotency_scope": "current_process"}
         result["requires_apply"] = True
+        while len(self._plans) >= self.max_plans:
+            # Drop the oldest finished plan first, else the oldest one.
+            finished = (key for key, record in self._plans.items() if record["result"] is not None)
+            del self._plans[next(finished, next(iter(self._plans)))]
         self._plans[plan_id] = {"plan": deepcopy(result), "result": None}
         return deepcopy(result)
 
@@ -498,14 +514,17 @@ class RepairPlans:
                     for name in step["components"]:
                         matches = [item for item in _components(model) if str(item.Name2) == name]
                         if len(matches) != 1 or int(matches[0].GetSuppression2()) not in LIGHTWEIGHT:
-                            raise DiagnosticError("REPAIR_TARGET_CHANGED", f"Exact lightweight target changed: {name!r}.")
+                            raise DiagnosticError("REPAIR_TARGET_CHANGED", f"Exact lightweight target changed: {name!r}.",
+                                                  mutation_started=None)
                         # swComponentResolved=3 resolves this instance, not its children.
                         status = int(matches[0].SetSuppression2(3))
                         if status != 2 or int(matches[0].GetSuppression2()) not in RESOLVED:
-                            raise DiagnosticError("RESOLVE_FAILED", f"Native resolve/readback failed for {name!r}.")
+                            raise DiagnosticError("RESOLVE_FAILED", f"Native resolve/readback failed for {name!r}.",
+                                                  mutation_started=True)
                 else:
                     if not bool(_active(session, path).ForceRebuild3(False)):
-                        raise DiagnosticError("REBUILD_FAILED", "SOLIDWORKS ForceRebuild3 returned false.")
+                        raise DiagnosticError("REBUILD_FAILED", "SOLIDWORKS ForceRebuild3 returned false.",
+                                              mutation_started=True)
                 result["steps"].append({**deepcopy(step), "ok": True})
             result["diagnosis"] = diagnose(session, path)
             result["healthy"] = result["diagnosis"]["healthy"]

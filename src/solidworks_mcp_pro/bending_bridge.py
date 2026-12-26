@@ -8,26 +8,18 @@ All native calls run on the existing CAD worker under its exclusive lease.
 from __future__ import annotations
 
 import math
-import os
 import re
 import stat
 from pathlib import Path
 from typing import Any
 
+from ._bridge_common import BridgeError, same_file as _same_file, typed as _typed
+
 OWNER = "Solidworks-MCP-PRO:sheet-bend:v1"
 
 
-class BendingError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{code}: {message}")
-        self.code = code
-
-
-def _typed(obj: Any, name: str) -> Any:
-    if obj is None or not hasattr(obj, "_oleobj_"):
-        return obj
-    from .native import binding
-    return binding.wrap(obj, getattr(binding.module(), name))
+class BendingError(BridgeError):
+    """A refusal before any native change unless mutation_started says otherwise."""
 
 
 def _number(value: Any, name: str, low: float, high: float) -> float:
@@ -166,13 +158,6 @@ def _body_evidence(body: Any, expected: float | None = None) -> dict:
     return {"volume_mm3": volume, "bounding_box_mm": [float(value) * 1000 for value in bounds]}
 
 
-def _same_file(left, right) -> bool:
-    try:
-        return os.path.samefile(left, right)
-    except (OSError, ValueError):
-        return False
-
-
 def _active(sw_app, document_path):
     if not isinstance(document_path, (str, Path)) or not str(document_path) or "\x00" in str(document_path):
         raise BendingError("INVALID_ARGUMENT", "document_path must be an absolute local .sldprt file.")
@@ -212,9 +197,10 @@ def _suppressed(feature, config=None) -> bool:
 def _suppress(feature, value: bool, config=None):
     if not feature.SetSuppression2(0 if value else 1, 1 if config is None else 3,
                                    None if config is None else _array([config], "string")):
-        raise BendingError("SUPPRESSION_FAILED", f"Could not set suppression for {feature.Name!r}.")
+        raise BendingError("SUPPRESSION_FAILED", f"Could not set suppression for {feature.Name!r}.",
+                           mutation_started=True)
     if _suppressed(feature, config) is not value:
-        raise BendingError("SUPPRESSION_FAILED", "Native suppression readback differs.")
+        raise BendingError("SUPPRESSION_FAILED", "Native suppression readback differs.", mutation_started=True)
 
 
 def _config(model):
@@ -299,62 +285,76 @@ def apply(sw_app: Any, document_path: str | Path, *, angle_deg: float,
             made = manager.AddConfiguration2(configuration, OWNER, "", 0, "", OWNER, True)
             created_config = configuration in (model.GetConfigurationNames() or ())
             if made is None or not created_config:
-                raise BendingError("CONFIGURATION_CREATE_FAILED", "AddConfiguration2 did not create the owned configuration.")
+                raise BendingError("CONFIGURATION_CREATE_FAILED", "AddConfiguration2 did not create the owned configuration.",
+                                   mutation_started=result["mutation_attempted"])
             if str(_typed(model.GetConfigurationByName(configuration), "IConfiguration").Description) != OWNER:
-                raise BendingError("CONFIGURATION_CREATE_FAILED", "New configuration ownership marker readback differs.")
+                raise BendingError("CONFIGURATION_CREATE_FAILED", "New configuration ownership marker readback differs.",
+                                   mutation_started=result["mutation_attempted"])
         if _config(model) != configuration:
             result["mutation_attempted"] = True
             if not model.ShowConfiguration2(configuration) or _config(model) != configuration:
-                raise BendingError("CONFIGURATION_ACTIVATE_FAILED", "Could not activate the owned configuration.")
+                raise BendingError("CONFIGURATION_ACTIVATE_FAILED", "Could not activate the owned configuration.",
+                                   mutation_started=result["mutation_attempted"])
         features = _features(model)
         before_suppression = {name: _suppressed(features[name]) for name in suppress_features}
         if old_feature is not None:
             old_feature = features[feature_name]
             if _suppressed(old_feature):
-                raise BendingError("FEATURE_SCOPE_INVALID", "Existing owned bend body is suppressed in its own configuration.")
+                raise BendingError("FEATURE_SCOPE_INVALID", "Existing owned bend body is suppressed in its own configuration.",
+                                   mutation_started=result["mutation_attempted"])
             old_body = _body(part)
             old_evidence = _body_evidence(old_body)
             old_copy = _typed(old_body.Copy(), "IBody2")
             if old_copy is None:
-                raise BendingError("ROLLBACK_UNAVAILABLE", "Cannot copy the existing body before replacement.")
+                raise BendingError("ROLLBACK_UNAVAILABLE", "Cannot copy the existing body before replacement.",
+                                   mutation_started=result["mutation_attempted"])
         stage = "suppress_original_profiles"
         for name, was_suppressed in before_suppression.items():
             if not was_suppressed:
                 result["mutation_attempted"] = True
                 _suppress(features[name], True)
         if not model.EditRebuild3():
-            raise BendingError("REBUILD_FAILED", "Suppression rebuild failed.")
+            raise BendingError("REBUILD_FAILED", "Suppression rebuild failed.",
+                               mutation_started=result["mutation_attempted"])
         stage = "replace_owned_body" if old_feature is not None else "create_owned_body"
         result["mutation_attempted"] = True
         if old_feature is not None:
             body_changed = True
             if not old_feature.SetBody2(temporary, False):
-                raise BendingError("BODY_REPLACE_FAILED", "SetBody2 rejected the replacement temporary body.")
+                raise BendingError("BODY_REPLACE_FAILED", "SetBody2 rejected the replacement temporary body.",
+                                   mutation_started=result["mutation_attempted"])
             feature = old_feature
         else:
             if part.GetBodies2(0, False):
-                raise BendingError("UNEXPECTED_SOLID", "Unlisted solid geometry remains; refusing to replace or merge it.")
+                raise BendingError("UNEXPECTED_SOLID", "Unlisted solid geometry remains; refusing to replace or merge it.",
+                                   mutation_started=result["mutation_attempted"])
             created_feature = _typed(part.CreateFeatureFromBody3(temporary, False, 1), "IFeature")
             if created_feature is None:
-                raise BendingError("BODY_CREATE_FAILED", "CreateFeatureFromBody3 returned no feature.")
+                raise BendingError("BODY_CREATE_FAILED", "CreateFeatureFromBody3 returned no feature.",
+                                   mutation_started=result["mutation_attempted"])
             feature = created_feature
             feature.Name = feature_name
             feature.Description = OWNER
             if str(feature.Name) != feature_name or str(feature.Description) != OWNER:
-                raise BendingError("FEATURE_MARK_FAILED", "Cannot verify the owned feature name and marker.")
+                raise BendingError("FEATURE_MARK_FAILED", "Cannot verify the owned feature name and marker.",
+                                   mutation_started=result["mutation_attempted"])
             for name in configs:
                 if name != configuration:
                     _suppress(feature, True, name)
         stage = "native_body_readback"
         if not model.EditRebuild3():
-            raise BendingError("REBUILD_FAILED", "Bend body rebuild failed.")
+            raise BendingError("REBUILD_FAILED", "Bend body rebuild failed.",
+                               mutation_started=result["mutation_attempted"])
         evidence = _body_evidence(_body(part), data["expected_volume_mm3"])
         if any(abs(a - b) > 0.01 for a, b in zip(evidence["bounding_box_mm"], temporary_evidence["bounding_box_mm"])):
-            raise BendingError("BOUNDS_MISMATCH", "Stored solid bounds differ from the verified temporary body.")
+            raise BendingError("BOUNDS_MISMATCH", "Stored solid bounds differ from the verified temporary body.",
+                               mutation_started=result["mutation_attempted"])
         if any(not _suppressed(_features(model)[name]) for name in suppress_features):
-            raise BendingError("SUPPRESSION_FAILED", "An original profile became active unexpectedly.")
+            raise BendingError("SUPPRESSION_FAILED", "An original profile became active unexpectedly.",
+                               mutation_started=result["mutation_attempted"])
         if not _same_file(model.GetPathName(), path) or _config(model) != configuration:
-            raise BendingError("DOCUMENT_MISMATCH", "Document/configuration changed during bending.")
+            raise BendingError("DOCUMENT_MISMATCH", "Document/configuration changed during bending.",
+                               mutation_started=result["mutation_attempted"])
         model.GraphicsRedraw2()
         result.update(ok=True, verified=True, configuration_created=created_config,
                       feature_created=created_feature is not None, measured=evidence,

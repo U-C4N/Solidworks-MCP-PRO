@@ -439,3 +439,31 @@ def test_project_route_schema_rejects_unsupported_camera_scope():
                  {"name": "x", "view": "custom", "from_direction": [1, 1, 1], "up_direction": [0, 0, 1]}):
         with pytest.raises(ValidationError):
             validator.validate({**args, "shots": [shot]})
+
+
+@pytest.mark.parametrize("shot", [
+    {"name": "x", "view": "front", "width": 1920, "height": 300},
+    {"name": "x", "view": "front", "width": 100, "height": 100},
+    {"name": "x", "view": "custom", "from_direction": [0.00002, 1, 0], "up_direction": [0, 1, 0]},
+])
+async def test_project_route_refuses_what_the_renderer_would_refuse_later(setup, shot):
+    backend, store, model = setup
+    result = await run_shot_pack(backend, store, document_path=model, render_route="project", shots=[shot])
+    assert not result["ok"] and result["failed_stage"] == "validate" and result["code"] == "INVALID_ARGUMENT"
+    assert result["mutation_started"] is False
+    assert not backend.calls and not list(store.root.iterdir())
+
+
+async def test_small_addin_shots_stay_allowed(setup):
+    backend, store, model = setup
+    result = await run_shot_pack(backend, store, document_path=model,
+                                 shots=[{"name": "x", "view": "front", "width": 100, "height": 100}])
+    assert result["ok"] and result["content_uniform"] is True and result["warnings"]
+
+
+async def test_failure_after_export_never_claims_an_unchanged_state(setup):
+    backend, store, model = setup
+    backend.fail_at = "s01-hero-preview"
+    result = await run_shot_pack(backend, store, document_path=model, render_route="project",
+                                 shots=[{"name": "hero", "view": "front"}])
+    assert result["mutation_started"] is True

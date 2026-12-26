@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from PIL import Image
 import pytest
 
-from solidworks_mcp_pro import project_render_bridge as bridge
+from solidworks_mcp_pro import _bridge_common as common, project_render_bridge as bridge
 
 
 def package(path: Path, *, guid="camera-source", position="1", extra=None, parent=None):
@@ -126,7 +126,7 @@ def fake_native(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, "RENDERER_PATH", executable)
     monkeypatch.setattr(bridge, "_running_renderers", lambda: [])
     calls = []
-    def launch(argv, directory):
+    def launch(argv, directory, timeout):
         calls.append(argv)
         folder = directory / "render"
         folder.mkdir()
@@ -182,7 +182,7 @@ def test_native_failure_and_wrong_dimensions_are_errors(tmp_path, fake_native, m
     source = package(tmp_path / "source.svpj")
     with pytest.raises(bridge.ProjectRenderError, match="INVALID_RENDER_OUTPUT"):
         bridge.render(source, tmp_path / "wrong", width=256, height=128)
-    monkeypatch.setattr(bridge, "_launch", lambda argv, directory: {"pid": 100, "exit_code": 4})
+    monkeypatch.setattr(bridge, "_launch", lambda argv, directory, timeout: {"pid": 100, "exit_code": 4})
     with pytest.raises(bridge.ProjectRenderError, match="NATIVE_RENDER_FAILED"):
         bridge.render(source, tmp_path / "failed")
 
@@ -204,7 +204,7 @@ def test_launcher_is_hidden_without_shell(tmp_path, monkeypatch):
         def wait(self, timeout):
             return 0
     monkeypatch.setattr(bridge.subprocess, "Popen", Process)
-    result = bridge._launch([str(bridge.RENDERER_PATH), "-file", "one file.svpj"], tmp_path)
+    result = bridge._launch([str(bridge.RENDERER_PATH), "-file", "one file.svpj"], tmp_path, 1800)
     assert result == {"pid": 123, "exit_code": 0}
     assert observed["shell"] is False
     assert observed["argv"][2] == "one file.svpj"
@@ -225,9 +225,77 @@ def test_process_enumeration_errors_fail_closed_and_release_handle(monkeypatch, 
         Process32NextW=Function(lambda *args: 0),
         CloseHandle=Function(lambda handle: closed.append(handle) or 1),
     )
-    monkeypatch.setattr(bridge.sys, "platform", "win32")
-    monkeypatch.setattr(bridge.ctypes, "WinDLL", lambda *args, **kwargs: kernel, raising=False)
-    monkeypatch.setattr(bridge.ctypes, "get_last_error", lambda: 5, raising=False)
+    monkeypatch.setattr(common.sys, "platform", "win32")
+    monkeypatch.setattr(common.ctypes, "WinDLL", lambda *args, **kwargs: kernel, raising=False)
+    monkeypatch.setattr(common.ctypes, "get_last_error", lambda: 5, raising=False)
     with pytest.raises(bridge.ProjectRenderError, match="PROCESS_INSPECTION_FAILED"):
         bridge._running_renderers()
     assert closed == [10]
+
+
+@pytest.mark.parametrize("size,passes,seconds", [
+    ((128, 128), 1, 1800), ((1920, 1080), 500, 1800), ((1920, 1080), 1000, 3600),
+    ((3840, 2160), 500, 7200), ((4096, 4096), 5000, 21600)])
+def test_timeout_scales_with_pixels_and_passes(tmp_path, fake_native, monkeypatch, size, passes, seconds):
+    seen = []
+
+    def launch(argv, directory, timeout):
+        seen.append(timeout)
+        raise bridge.ProjectRenderError("RENDER_TIMEOUT", "stop here", mutation_started=True)
+    monkeypatch.setattr(bridge, "_launch", launch)
+    with pytest.raises(bridge.ProjectRenderError):
+        bridge.render(package(tmp_path / "source.svpj"), tmp_path / "output",
+                      width=size[0], height=size[1], passes=passes)
+    assert seen == [pytest.approx(seconds)]
+
+
+@pytest.mark.parametrize("kill_fails", [False, True])
+def test_every_timeout_becomes_an_indeterminate_render_timeout(tmp_path, monkeypatch, kill_fails):
+    from solidworks_mcp_pro.operations import _failure_from_exception
+
+    class Process:
+        pid = 123
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def wait(self, timeout):
+            raise bridge.subprocess.TimeoutExpired("renderer", timeout)
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            if kill_fails:
+                raise PermissionError("access denied")
+    monkeypatch.setattr(bridge.subprocess, "Popen", Process)
+    with pytest.raises(bridge.ProjectRenderError) as caught:
+        bridge._launch(["renderer"], tmp_path, 1800)
+    failure = _failure_from_exception(caught.value)
+    assert failure["error"]["code"] == "RENDER_TIMEOUT" and failure["outcome_may_be_indeterminate"] is True
+
+
+def test_errors_after_the_renderer_started_never_claim_an_unchanged_state(tmp_path, fake_native, monkeypatch):
+    source = package(tmp_path / "source.svpj")
+    snapshots = iter([[], [], [{"pid": 101, "name": "OfflineRenderer.exe"}]])
+    with pytest.raises(bridge.ProjectRenderError, match="INVALID_RENDER_OUTPUT") as caught:
+        bridge.render(source, tmp_path / "wrong", width=256, height=128)
+    assert caught.value.mutation_started is True
+    monkeypatch.setattr(bridge, "_running_renderers", lambda: next(snapshots))
+    with pytest.raises(bridge.ProjectRenderError, match="RENDERER_STILL_ACTIVE") as caught:
+        bridge.render(source, tmp_path / "active", width=192, height=128)
+    assert caught.value.mutation_started is True
+
+
+def test_renderer_started_during_preparation_leaves_nothing_behind(tmp_path, fake_native, monkeypatch):
+    snapshots = iter([[], [{"pid": 101, "name": "OfflineRenderer.exe"}]])
+    monkeypatch.setattr(bridge, "_running_renderers", lambda: next(snapshots))
+    with pytest.raises(bridge.ProjectRenderError, match="RENDERER_BUSY") as caught:
+        bridge.render(package(tmp_path / "source.svpj"), tmp_path / "output", width=192, height=128)
+    assert caught.value.mutation_started is False and not (tmp_path / "output").exists() and not fake_native
+
+
+def test_uniform_project_render_is_flagged_for_review(tmp_path, fake_native):
+    result = bridge.render(package(tmp_path / "source.svpj"), tmp_path / "output", width=192, height=128)
+    assert result["ok"] and result["content_uniform"] is True and result["visual_review_required"] is True
+    assert result["images"][0]["content_uniform"] is True and "uniform" in result["warnings"][0]

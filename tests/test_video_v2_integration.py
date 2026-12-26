@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from PIL import Image
 import pytest
 
-from solidworks_mcp_pro import bending_bridge, named_camera_bridge, pose_bridge, project_render_bridge, visibility_bridge
+from solidworks_mcp_pro import bending_bridge, named_camera_bridge, pose_bridge, visibility_bridge
 from solidworks_mcp_pro.backend import NativeBackend
 from solidworks_mcp_pro.server import ProApplication
 
@@ -178,18 +178,16 @@ async def test_project_async_replay_image_registration_and_unique_output(applica
     assert changed.isError and len(backend.calls) == 1
 
 
-async def test_project_render_keeps_serial_lease_until_complete(application):
+async def test_cad_work_runs_while_a_project_render_is_active(application):
     app, backend = application
     backend.gate = asyncio.Event()
     started = await app.call("pro_visualize_render_project", PROJECT_RENDER)
     await asyncio.wait_for(backend.started.wait(), 1)
-    other = asyncio.create_task(app.call("pro_assembly_visibility", VISIBILITY))
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    assert len(backend.calls) == 1
+    assert not (await app.call("pro_assembly_visibility", VISIBILITY)).isError
+    assert not backend.gate.is_set()
     backend.gate.set()
     completed = await app.call("pro_operation", {"operation_id": started.structuredContent["operation_id"], "wait_seconds": 1})
-    assert not completed.isError and not (await other).isError
+    assert not completed.isError
     assert [item[1] for item in backend.calls] == ["render_project", "visibility"]
 
 
@@ -232,7 +230,6 @@ BACKEND_ROUTES = [
     ("animation", "visibility", visibility_bridge, "visibility", VISIBILITY),
     ("animation", "bend", bending_bridge, "apply", BEND),
     ("visualize", "named_camera", named_camera_bridge, "configure", CAMERA),
-    ("visualize", "render_project", project_render_bridge, "render", {"project_path": PROJECT, "output_directory": r"C:\Owned\NewOutput"}),
 ]
 
 
@@ -256,7 +253,7 @@ async def test_native_routes_stay_inside_existing_worker(monkeypatch, kind, oper
 
     def target(*positional, **kwargs):
         assert worker.inside and kwargs == arguments
-        assert positional == (() if operation == "render_project" else (app,))
+        assert positional == (app,)
         calls.append("bridge")
         return {"ok": True}
 
@@ -267,8 +264,7 @@ async def test_native_routes_stay_inside_existing_worker(monkeypatch, kind, oper
                                                                                _command_in_progress=busy,
                                                                                rights=authorized))
     assert (await getattr(backend, kind)(operation, **arguments))["ok"]
-    # A saved Visualize project renders offline: no SOLIDWORKS attach at all.
-    assert calls == [*([] if operation == "render_project" else ["ensure", "model"]),
+    assert calls == ["ensure", "model",
                      *([("busy", True)] if operation in {"bend", "pose", "visibility"} else []), "bridge",
                      *([("busy", False)] if operation in {"bend", "pose", "visibility"} else [])]
 

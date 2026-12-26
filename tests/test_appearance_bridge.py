@@ -316,3 +316,11 @@ def test_matching_path_and_entity_never_hides_reset_requested_color(setup):
     result = bridge.apply(app, path, assignments)
     assert result["ok"] is False
     assert "Color readback differs" in result["failed"]["error"]
+
+
+@pytest.mark.parametrize("flag", ["read_only", "view_only"])
+def test_dry_run_inspects_a_read_only_document(setup, flag):
+    app, path, assignments = setup
+    setattr(app.ActiveDoc, flag, True)
+    assert bridge.apply(app, path, assignments, dry_run=True)["ok"]
+    assert not app.ActiveDoc.Extension.created

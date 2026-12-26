@@ -8,7 +8,6 @@ automatic change to design intent: only explicit Cartesian parameter values.
 from __future__ import annotations
 
 import csv
-import hashlib
 from itertools import product
 import json
 import math
@@ -18,7 +17,7 @@ import shutil
 from typing import Any
 from uuid import uuid4
 
-from .animation_bridge import _same_file, _typed
+from ._bridge_common import same_file as _same_file, sha256_file, typed as _typed
 
 
 MAX_VARIANTS = 16
@@ -123,9 +122,7 @@ def _output_directory(value: str | Path) -> Path:
     return path.resolve()
 
 
-def _sha(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+_sha = sha256_file
 
 
 def _documents(sw_app) -> list:
