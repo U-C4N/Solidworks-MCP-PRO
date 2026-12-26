@@ -11,7 +11,7 @@ open, and the computer was in normal use during the run.
 
 ## Automated checks
 
-- **2,891 tests passed**, 1 was skipped.
+- **2,894 tests passed**, 1 was skipped.
 - Ruff, the stdio smoke test and `--selftest --offline` passed.
 
 ## Live checks
@@ -48,7 +48,9 @@ settings that `pro_settings` knows were read before and after: none of them diff
 ## What was not checked
 
 - Any SOLIDWORKS version other than 2026 SP4.1.
-- Rendering with Visualize. The last evidence is from [0.7.0](validation-v0.7.0.md).
+- The rendering checks for Visualize. Their last evidence is from
+  [0.7.0](validation-v0.7.0.md). Outside these checks, `pro_shot_pack` rendered the product
+  picture of the README with this version (`project` route, 3000 × 2000 pixels).
 - Scene files (`.p2s`). They need RealView, which SOLIDWORKS could not enable here.
 - The three settings with a high risk (`autorecover`, `fully_defined_sketches` and
   `sketch_on_new_part`), and three folder settings that are empty in this installation.

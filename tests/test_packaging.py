@@ -49,8 +49,9 @@ PUBLIC_FILES = (
     "docs/compatibility.md", "docs/fast-workflows.md", "docs/engineering-workflows.md", "docs/native-engine.md",
     "docs/validation.md", "docs/validation-v0.9.1.md", "docs/evidence/v0.9.1-live.json",
     "configs/claude-code.example.json", "configs/claude-desktop.example.json", "configs/codex.example.toml",
-    "src/solidworks_mcp_pro/guide.md", "scripts/validate_live_090.py",
+    "src/solidworks_mcp_pro/guide.md", "scripts/validate_live_090.py", "docs/examples/bearing-housing.json",
 )
+REPOSITORY = "U-C4N/Solidworks-MCP-PRO"
 
 
 def _pyproject() -> dict:
@@ -121,6 +122,43 @@ def test_readme_counts_match_the_code() -> None:
     assert f"{native} native + {pro} PRO" in readme
     for profile, count in listed.items():
         assert re.search(rf"^\| `{profile}` \| {count} \|", readme, flags=re.M), profile
+
+
+def _headings(text: str) -> set[str]:
+    """The anchors that GitHub gives to the headings of a Markdown text."""
+    titles = re.findall(r"^#{1,6} +(.+?) *$", text, flags=re.M)
+    return {re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-") for title in titles}
+
+
+def test_readme_links_lead_somewhere() -> None:
+    readme = _text("README.md")
+    # A package index shows the same text, where a relative link or picture leads nowhere.
+    assert re.findall(r"\]\((?!https://|#)[^)]*\)", readme) == []
+    links = re.findall(rf"https://(?:github\.com/{REPOSITORY}/blob|raw\.githubusercontent\.com/{REPOSITORY})"
+                       r"/main/([^\s)#]+)#?([\w-]*)", readme)
+    assert len(links) > 10
+    for path, anchor in links:
+        assert (ROOT / path).is_file(), path
+        assert not anchor or anchor in _headings(_text(path)), f"{path}#{anchor}"
+    assert set(re.findall(r"\]\(#([\w-]+)\)", readme)) <= _headings(readme)
+
+
+def test_shown_calls_fit_the_tools() -> None:
+    """Every call in the README and in docs/examples passes the schema of its tool."""
+    schemas = {**contracts(), **{tool.name: tool.inputSchema for tool in server.pro_tools()}}
+    shown = [(tool, json.loads(text)) for tool, text in
+             re.findall(r"\*\*Tool:\*\* `(\w+)`\s+```json\n(.*?)```", _text("README.md"), flags=re.S)]
+    assert {tool for tool, _ in shown} >= {"pro_build", "pro_edit", "pro_validate_design", "pro_variant_study",
+                                           "pro_shot_pack", "pro_settings"}
+    examples = sorted((ROOT / "docs" / "examples").glob("*.json"))
+    assert examples
+    shown += [("pro_build", json.loads(path.read_text(encoding="utf-8"))) for path in examples]
+    for tool, arguments in shown:
+        Draft202012Validator(schemas[tool]).validate(arguments)
+        for step in arguments.get("steps", ()):
+            values = {key: "earlier result" if isinstance(value, dict) and "$ref" in value else value
+                      for key, value in step["arguments"].items()}
+            Draft202012Validator(schemas[step["tool"]]).validate(values)
 
 
 def test_client_guide_names_the_profiles() -> None:

@@ -1,0 +1,14 @@
+{"new": "part", "steps": [
+  {"id": "flange", "tool": "add_disc", "arguments": {"diameter_mm": 130, "thickness_mm": 12, "name": "Flange"}},
+  {"id": "material", "tool": "set_material", "arguments": {"name": "Gray Cast Iron"}},
+  {"id": "colour", "tool": "set_appearance", "arguments": {"rgb": [112, 150, 104]}},
+  {"id": "edges", "tool": "add_chamfer", "arguments": {"distance_mm": 1.5, "edges": "feature:Flange", "name": "Flange chamfer"}},
+  {"id": "hub", "tool": "add_boss_on_face", "arguments": {"diameter_mm": 80, "face": "+z", "x_mm": 0, "y_mm": 0, "z_mm": 12, "height_mm": 28, "name": "Hub"}},
+  {"id": "root", "tool": "add_fillet", "arguments": {"radius_mm": 4, "edges": "feature:Hub", "name": "Hub fillet"}},
+  {"id": "plane", "tool": "add_plane", "arguments": {"base": "top", "offset_mm": -3, "name": "Gusset plane"}},
+  {"id": "gusset", "tool": "add_extruded_profile_on_plane", "arguments": {"plane": "Gusset plane", "points_mm": [[36, -3, 10], [61, -3, 10], [61, -3, 14], [41, -3, 34], [36, -3, 34]], "depth_mm": 6, "name": "Gusset"}},
+  {"id": "gussets", "tool": "add_circular_pattern", "arguments": {"feature_name": "Gusset", "count": 6, "center_x_mm": 0, "center_y_mm": 0}},
+  {"id": "label", "tool": "rename_feature", "arguments": {"name": {"$ref": "gussets.feature"}, "new_name": "Gusset pattern"}},
+  {"id": "seat", "tool": "add_counterbore_hole", "arguments": {"clearance_diameter_mm": 42, "cbore_diameter_mm": 52, "cbore_depth_mm": 15, "x_mm": 0, "y_mm": 0, "name": "Bearing seat"}},
+  {"id": "bolts", "tool": "add_hole_on_face", "arguments": {"diameter_mm": 9, "face": "-z", "points_mm": [[46.765, 27.0, 0], [0.0, 54.0, 0], [-46.765, 27.0, 0], [-46.765, -27.0, 0], [0.0, -54.0, 0], [46.765, -27.0, 0]], "name": "Bolt holes"}}
+]}

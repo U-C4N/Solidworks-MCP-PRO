@@ -1,226 +1,220 @@
 <!-- mcp-name: io.github.U-C4N/solidworks-mcp-pro -->
 
-<div align="center">
-
 # SolidWorks MCP PRO
 
-**An independent CAD automation engine. Verified geometry. Native product renders.**
+SolidWorks MCP PRO connects Claude, Codex and other AI assistants to the SOLIDWORKS window you have open. The assistant builds native features, changes dimensions and reads the results back from the model. It is a Model Context Protocol (MCP) server that runs on your own computer.
 
-[![Version](https://img.shields.io/badge/version-v0.9.1-14b8a6)](CHANGELOG.md)
-[![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Platform](https://img.shields.io/badge/native_CAD-Windows-0078D4)](#requirements)
-[![Engine](https://img.shields.io/badge/CAD_tools-94_independent-22c55e)](docs/native-engine.md)
-[![License](https://img.shields.io/badge/license-MIT-slategray)](LICENSE)
+[![Version](https://img.shields.io/badge/version-v0.9.1-1f6feb)](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/CHANGELOG.md)
+[![Tests](https://github.com/U-C4N/Solidworks-MCP-PRO/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/U-C4N/Solidworks-MCP-PRO/actions/workflows/test.yml)
+[![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-3776AB?logo=python&logoColor=white)](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/pyproject.toml)
+[![Engine](https://img.shields.io/badge/CAD_tools-94_independent-2f6f3e)](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/native-engine.md)
+[![License](https://img.shields.io/badge/license-MIT-57606a)](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/LICENSE)
 
-[Quick start](#quick-start) &nbsp;·&nbsp; [What you can do](#what-you-can-do) &nbsp;·&nbsp; [Examples](#workflow-examples) &nbsp;·&nbsp; [Native engine](docs/native-engine.md) &nbsp;·&nbsp; [Verification](#verification)
+![A request for a cast iron bearing housing, the finished SOLIDWORKS model, and a table with five asked and measured values: bearing seat 52.000 mm, seat depth 15.000 mm, flange 130.000 mm, bolt holes 9.000 mm, mass 1.709 kg.](https://raw.githubusercontent.com/U-C4N/Solidworks-MCP-PRO/main/docs/assets/hero.png)
 
-</div>
+[Quick start](#quick-start) | [What you can ask for](#what-you-can-ask-for) | [Tools and profiles](#tools-and-profiles) | [What was tested](#what-was-tested) | [Limits](#limits) | [Documentation](#documentation)
 
-![Design with intent. Deliver with evidence.](docs/assets/banner.svg)
+## See it work
 
-A local **Model Context Protocol (MCP) server** that connects an AI assistant to your running SOLIDWORKS session. Build and inspect native models, test explicit requirements, compare isolated part variants, and produce real SOLIDWORKS Visualize images—with measurements and artifacts you can inspect.
+![Animation: the housing grows feature by feature after a request. A second request changes the bearing seat from 52 to 62 mm, and a third one takes the change back.](https://raw.githubusercontent.com/U-C4N/Solidworks-MCP-PRO/main/docs/assets/demo.gif)
 
-**94 independently implemented CAD tools.** The native binding, STA worker, document policy, geometry operations and transaction guard live in this repository. SOLIDWORKS supplies the licensed CAD application and geometry kernel. [Engine architecture and tool catalogue](docs/native-engine.md).
+The three requests are examples. The pictures, times and masses come from running `pro_build`, `pro_edit` and `pro_undo` with version 0.9.1 on SOLIDWORKS 2026. For the animation the steps ran one by one. [This file](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/examples/bearing-housing.json) builds the whole housing in a single `pro_build` call.
 
-### What's new in 0.9
-
-- **Tested live:** 0.9.1 ran on SOLIDWORKS 2026 and fixes the mistakes that run showed, such as wrong thread sizes and assemblies that kept their parts loaded. [What was checked](docs/validation-v0.9.1.md).
-- **Live design:** the assistant reads the open model and your selection (`pro_context`), builds a part in one call (`pro_build`), changes dimensions (`pro_edit`) and takes its own edits back (`pro_undo`).
-- **Doctor:** `pro_doctor` and `--doctor` list what is wrong with the installation, each problem with its fix.
-- **Settings:** `pro_settings` reads, previews, changes and restores 42 SOLIDWORKS settings, such as templates, units and AutoRecover.
-- **Safer documents:** `close_part` refuses to drop your unsaved changes, and saving a protected document to a new path writes a copy.
-- **Fewer tokens:** the new `live` profile lists 11 tools in about 8,000 characters; the 123 tools of 0.8.0 shrank from 136,297 to 118,849.
-- **Six new CAD tools:** custom properties, configurations, renaming, revolved cuts, measuring and a bill of materials. One call can cut up to 64 equal holes.
-- **Corrected geometry:** swept profiles, chamfers from a face, internal threads and holes on split faces.
-
-Every tool of 0.8.0 keeps its name, inputs and defaults; the [changelog](CHANGELOG.md) lists the behaviour changes.
-
-| All tools | Parameter studies | Product shot packs |
-|:---:|:---:|:---:|
-| **136 tools** | **Up to 16 variants** | **Up to 12 shots** |
-| 94 native + 42 PRO | 1–2 driving dimensions | Square, landscape, portrait |
-
-### Tool profiles
-
-A profile decides which tools the client lists. Every tool can be called in every profile.
-
-| Profile | Listed tools | Use it for |
-|---|---:|---|
-| `live` | 11 | New setups: working on the open model. `pro_call` runs every other tool. |
-| `compact` | 20 | Workflows: checks, studies, renders and plans, plus the live design tools. |
-| `full` | 135 | Every tool except `pro_call`. The default of the bare command. |
-
-## What you can do
-
-| Your task | What PRO delivers |
-|---|---|
-| **Design together on the open model** | The model and your selection in one read, exact dimension changes, and an undo that is checked. |
-| **Build a part from dimensions** | Native sketches and features through the CAD tools, followed by measurements and a viewport image. |
-| **Check a design against requirements** | Actual values, tolerances, and separate **pass / fail / unknown** results for dimensions, mass, volume, bounds, and supported component clearances. |
-| **Compare thicknesses or sizes** | Independent part copies, rebuild and dimension checks, a mass-based ranking of valid candidates, and CSV/JSON reports. |
-| **Create product images** | Aspect-matched previews, final native PNGs, a contact sheet, and a manifest with image hashes. |
-| **Inspect an assembly** | Components, references, mates, configuration state, and optional native geometry/interference checks. |
-| **Prepare a rendering scene** | Installed appearances, RGB overrides, HDRI/background controls, supported lighting settings, and cameras. |
-| **Find out what is wrong** | A doctor that lists only problems with Python, packages, SOLIDWORKS, dialogs, the workspace and the client setup, each with its fix. |
-| **Manage SOLIDWORKS settings** | 42 settings by name, with a preview, a backup, a readback and a restore. |
-
-**Try asking your connected assistant:**
-
-> Create a 100 × 70 × 10 mm plate with four Ø8 mm mounting holes and a Ø24 mm center hole. Check its volume against the analytic value, then show the native model.
-
-> Compare 6, 8, and 10 mm thicknesses on separate copies. Keep the source unchanged, check the requirements, and rank valid candidates by mass.
-
-> Produce a square hero shot, a landscape front view, and a portrait product shot. Use the project rendering route and show the contact sheet.
-
-### Real output, from the v0.7.0 acceptance run
-
-![Native SOLIDWORKS Visualize product shots in three aspect ratios](docs/assets/product-shot-pack-v0.7.0.png)
-
-<p align="center"><sub>A newly generated test plate, rendered locally through the explicit project-camera route. These are native render outputs, not AI-generated product images.</sub></p>
-
-The acceptance fixture also verified a **40 mm component clearance**, three independently generated thickness variants, and restoration of the original camera and active document. [Read the evidence and scope](docs/validation-v0.7.0.md).
+- **Native features.** Sketches, extrusions, holes, patterns and fillets appear in the feature tree under readable names. You can go on editing them by hand.
+- **Measured results.** Dimensions, mass, volume and clearances are read from the model. A check answers pass, fail or unknown, and an unknown never counts as a pass.
+- **Care with your files.** The assistant may change the documents it created. An existing document needs `allow_edit=true` together with its name. `pro_undo` takes the assistant's own edits back, and `close_part` refuses to drop your unsaved changes.
+- **Local.** The server talks to your MCP client over stdio and to SOLIDWORKS over COM. It opens no network port. What the assistant reads from a model goes to the AI service behind your client.
 
 ## Quick start
 
-Use **64-bit Python 3.11–3.13**; Python **3.12** is recommended for this local COM setup. Native CAD requires Windows and licensed SOLIDWORKS. Rendering additionally requires an installed, licensed Visualize setup.
+You need Windows, a licensed SOLIDWORKS and 64-bit Python 3.11, 3.12 or 3.13.
+
+**1. Install the server** in PowerShell:
 
 ```powershell
 git clone https://github.com/U-C4N/Solidworks-MCP-PRO.git
 cd Solidworks-MCP-PRO
 .\scripts\setup.ps1
-.\.venv\Scripts\python.exe -m solidworks_mcp_pro --version
-.\.venv\Scripts\python.exe -m solidworks_mcp_pro --selftest
 ```
 
-Contributors use `.\scripts\setup.ps1 -Dev` for the test and lint tools; see [CONTRIBUTING.md](CONTRIBUTING.md).
+**2. Connect your client.** Run the command for your client in the same window.
 
-Setup generates client snippets in `artifacts/configs/`. Merge the appropriate snippet into your existing client configuration, then reconnect the MCP server. Existing client settings are preserved. [Complete client setup](docs/clients.md).
+Claude Code:
+
+```powershell
+claude mcp add --scope user solidworks-pro -- "$PWD\.venv\Scripts\python.exe" -m solidworks_mcp_pro --tool-profile live
+```
+
+Codex:
+
+```powershell
+codex mcp add solidworks-pro -- "$PWD\.venv\Scripts\python.exe" -m solidworks_mcp_pro --tool-profile live
+```
+
+For Claude Desktop, open **Settings → Developer → Edit Config**, add the entry from `artifacts\configs\claude-desktop.json` and restart the app. Setup wrote that file with your own paths. The [client guide](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/clients.md) covers all three clients in detail.
+
+**3. Open SOLIDWORKS and ask:**
+
+> Run pro_doctor. Then model a 100 × 70 × 10 mm plate with four 8 mm holes, show it to me and tell me its mass.
+
+If something does not work, `pro_doctor` names the problem and its fix. The same report is available without a client:
+
+```powershell
+.\.venv\Scripts\python.exe -m solidworks_mcp_pro --doctor
+```
+
+## What you can ask for
+
+### Put parts together
+
+![The bearing unit pulled apart: housing, bearing, shaft and six screws with item numbers, and the parts list with their quantities.](https://raw.githubusercontent.com/U-C4N/Solidworks-MCP-PRO/main/docs/assets/parts-list.png)
+
+`check_interference` found no collision in the assembled unit, and `bom` counted its parts. For the picture, `set_component_transform` moved the parts apart.
+
+### Check a design against its requirements
+
+> Is the bearing seat 15 mm deep, and does the housing stay under 2 kg?
+
+`pro_validate_design` compares dimensions, mass, volume, outer size and clearances with your limits. Every requirement gets its measured value, its tolerance and a result. The table in the first picture comes from such a check.
+
+### Compare variants
+
+> Try the flange with 8, 10 and 12 mm. The housing must stay under 1.6 kg and be at least 38 mm high.
+
+| Flange | Mass | Height | Result |
+|---:|---:|---:|---|
+| 8 mm | 1.390 kg | 36 mm | Fails, too low |
+| **10 mm** | **1.555 kg** | **38 mm** | **Passes** |
+| 12 mm | 1.709 kg | 40 mm | Fails, too heavy |
+
+`pro_variant_study` measured these values. It changes one or two dimensions on separate copies and ranks the valid ones by mass. The original file stays as it is.
+
+### Make product pictures
+
+![A photorealistic picture of the bearing unit: green painted housing, steel shaft and bearing, black screws.](https://raw.githubusercontent.com/U-C4N/Solidworks-MCP-PRO/main/docs/assets/render.jpg)
+
+`pro_shot_pack` rendered this unit with SOLIDWORKS Visualize; the picture is cropped. One call makes up to 12 pictures and a contact sheet. You need an installed and licensed Visualize.
+
+### And more
+
+| You want to | What there is |
+|---|---|
+| Work on the model you have open | `pro_context` reads it and your selection, `pro_edit` changes dimensions, `pro_undo` goes back |
+| Model freely | Sketches, extrusions, revolves, sweeps, lofts, ribs, shells, threads, patterns, equations and configurations |
+| Deliver files | STEP, STL, 3MF, IGES and Parasolid files, PDF drawings, custom properties, parts lists as CSV |
+| Prepare an assembly | Mates, poses, visibility, configurations, motion and collision checks, a copy with all its parts |
+| Repair a model | `pro_diagnose` finds broken features, equations, references and mates; `pro_repair` plans the fix first |
+| Change SOLIDWORKS settings | `pro_settings` previews, backs up, changes and restores 42 settings |
+| Inspect meshes without SOLIDWORKS | STL checks, an HTML viewer and SVG previews |
+
+## Tools and profiles
+
+There are **136 tools**: 94 native + 42 PRO. The native tools are the CAD engine, written for this project. The PRO tools combine them into checked workflows. The [tool catalogue](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/native-engine.md#tool-catalogue) lists the native ones.
+
+A profile decides which tools your client lists. A short list leaves the assistant more room for your work. Every tool can be called in every profile.
+
+| Profile | Listed tools | Characters | Use it for |
+|---|---:|---:|---|
+| `live` | 11 | about 8,000 | New setups. `pro_call` runs every other tool. |
+| `compact` | 20 | about 19,000 | Checks, studies, renders and plans. |
+| `full` | 135 | about 131,000 | Every tool except `pro_call`. The default of the bare command. |
+
+The commands above and the entries that setup writes select `live`. To change the profile, replace `live` in the command or the entry.
+
+## Example calls
+
+Your assistant writes these calls for you. They show what happens behind a request, and you can use them in your own scripts.
 
 <details>
-<summary><strong>Example: local stdio configuration</strong></summary>
-
-Replace the checkout path with your actual location. The generated snippet already contains your absolute paths.
-
-```toml
-[mcp_servers.solidworks-pro]
-command = "C:/path/to/Solidworks-MCP-PRO/.venv/Scripts/python.exe"
-args = ["-m", "solidworks_mcp_pro", "--tool-profile", "live"]
-cwd = "C:/path/to/Solidworks-MCP-PRO"
-startup_timeout_sec = 30
-tool_timeout_sec = 180
-```
-
-</details>
-
-Once connected:
-
-1. If anything does not work, call `pro_doctor`. It names the problems and their fixes.
-2. Call the native `get_status` to attach to an already running SOLIDWORKS session.
-3. For rendering, explicitly load the installed add-in with `pro_visualize_status(load_if_missing=true)` if needed.
-4. Use the workflows below. Poll long-running work instead of submitting it again.
-
-Generated client snippets select `live`. Choose another profile with `python scripts/configure_clients.py --tool-profile compact` or `full`.
-
-## Workflow examples
-
-### Build a bracket in one call
+<summary><strong>Build a part in one call</strong></summary>
 
 **Tool:** `pro_build`
 
 ```json
 {"new": "part", "steps": [
-  {"id": "plate", "tool": "add_box", "arguments": {"width_mm": 80, "height_mm": 60, "depth_mm": 8, "name": "Plate"}},
-  {"id": "holes", "tool": "add_hole", "arguments": {"diameter_mm": 6, "points_mm": [[10, 10], [70, 10], [10, 50], [70, 50]], "name": "Holes"}},
-  {"id": "round", "tool": "add_fillet", "arguments": {"radius_mm": 4, "edges": "z", "name": "Fillet"}}
+  {"id": "plate", "tool": "add_box",
+   "arguments": {"width_mm": 80, "height_mm": 60, "depth_mm": 8, "name": "Plate"}},
+  {"id": "holes", "tool": "add_hole",
+   "arguments": {"diameter_mm": 6, "name": "Holes",
+                 "points_mm": [[10, 10], [70, 10], [10, 50], [70, 50]]}},
+  {"id": "round", "tool": "add_fillet",
+   "arguments": {"radius_mm": 4, "edges": "z", "name": "Fillet"}}
 ]}
 ```
 
-**Result:** The new part, its volume, mass and bounds, the dimension names of each step, a small picture and a checkpoint. All steps are checked before the first one runs.
+All steps are checked before the first one runs. The answer has the volume, mass and outer size, the dimension names of each step, a small picture and a checkpoint for `pro_undo`.
 
-Then change it with `pro_edit`, for example `{"set": {"Plate.depth": 10}}`, and take that back with `pro_undo`. An existing document needs `allow_edit=true` together with its name.
+</details>
 
-### Ask the doctor
+<details>
+<summary><strong>Change a dimension</strong></summary>
 
-```powershell
-.\.venv\Scripts\python.exe -m solidworks_mcp_pro --doctor --live
-```
-
-The tool `pro_doctor` with `{"scope": "full"}` gives the same report to the assistant. `fix=safe` repairs only what needs no decision; everything else is left to you. The doctor never starts SOLIDWORKS.
-
-### Change a SOLIDWORKS setting
-
-**Tool:** `pro_settings`
+**Tool:** `pro_edit`
 
 ```json
-{"action": "set", "values": {"save_reminder_interval": 15}, "dry_run": false}
+{"set": {"Plate.depth": 10}}
 ```
 
-Without `dry_run: false` the call only shows what would change. The answer has a `backup_id`; `{"action": "restore", "backup_id": "...", "dry_run": false}` brings the old value back.
+`pro_undo` takes it back. A document that was open before also needs `"document": "<its path or title>"` and `"allow_edit": true`.
 
-### 1. Verify design requirements
+</details>
+
+<details>
+<summary><strong>Check requirements</strong></summary>
 
 **Tool:** `pro_validate_design`
 
-Check explicit dimensions, mass, volume, axis-aligned bounds, or supported exact component-pair distances. Every assertion includes a unit and tolerance.
-
-<details>
-<summary><strong>Request: 10 mm thickness and mass below 1 kg</strong></summary>
-
 ```json
 {
-  "document_path": "C:\\Models\\Plate.SLDPRT",
+  "document_path": "C:\\Models\\Bearing housing.SLDPRT",
   "assertions": [
-    {"id": "thickness", "kind": "dimension", "name": "D1@BlockExtrude", "unit": "mm", "expected": 10, "abs_tolerance": 0.01},
-    {"id": "weight", "kind": "mass", "unit": "kg", "max": 1, "abs_tolerance": 0}
+    {"id": "seat depth", "kind": "dimension", "name": "D1@Bearing seat",
+     "unit": "mm", "expected": 15, "abs_tolerance": 0.01},
+    {"id": "flange", "kind": "bbox_size", "axis": "x",
+     "unit": "mm", "expected": 130, "abs_tolerance": 0.01},
+    {"id": "mass", "kind": "mass", "unit": "kg", "max": 2, "abs_tolerance": 0}
   ]
 }
 ```
 
-Use the exact dimension name from your model. `D1@BlockExtrude` is an example, not a universal feature name.
+`ok: true` means that the checks ran. `passed: true` means that every requirement holds. The check does not rebuild or save the model.
 
 </details>
 
-**Result:** Per-requirement actual values, effective tolerances, counts, and evidence. `ok:true` means the checks completed; `passed:true` additionally means every requirement held. Unavailable or uncertain measurements are **unknown**, never a pass. The scan does not rebuild, save, or activate another document.
-
-### 2. Compare isolated parameter variants
+<details>
+<summary><strong>Compare variants</strong></summary>
 
 **Tool:** `pro_variant_study`
 
-Evaluate explicit combinations of one or two driving dimensions on fresh copies of a saved, self-contained part. The Cartesian product is limited to 16 candidates.
-
-<details>
-<summary><strong>Request: plan 6 / 8 / 10 mm thickness variants</strong></summary>
-
 ```json
 {
-  "document_path": "C:\\Models\\Plate.SLDPRT",
-  "request_id": "plate-thickness-001",
+  "document_path": "C:\\Models\\Bearing housing.SLDPRT",
+  "request_id": "flange-thickness-001",
   "parameters": [
-    {"dimension": "D1@BlockExtrude", "unit": "mm", "values": [6, 8, 10]}
+    {"dimension": "D1@Flange", "unit": "mm", "values": [8, 10, 12]}
+  ],
+  "assertions": [
+    {"id": "mass", "kind": "mass", "unit": "kg", "max": 1.6, "abs_tolerance": 0},
+    {"id": "height", "kind": "bbox_size", "axis": "z",
+     "unit": "mm", "min": 38, "abs_tolerance": 0.001}
   ],
   "dry_run": true
 }
 ```
 
-Review the plan, then execute the same definition with `dry_run:false`. Optional `assertions` use the design-validation contract.
+With `dry_run: true` you get the plan. With `false` it makes up to 16 copies, rebuilds and measures them, and writes CSV and JSON reports. It compares the values you give it. It is not a strength analysis.
 
 </details>
 
-**Result:** Separate `.sldprt` files, rebuild and signed-dimension readbacks, mass/volume/bounds, valid-candidate rankings, and CSV/JSON reports. Source bytes and the open source's observed state are checked; only owned copies are closed. This compares supplied alternatives—it is not a strength analysis or an automatic optimizer.
-
-### 3. Generate a product shot pack
+<details>
+<summary><strong>Render product pictures</strong></summary>
 
 **Tool:** `pro_shot_pack`
 
-Render up to 12 explicit views with matching preview/final aspect ratios, then collect the images into a labelled contact sheet and manifest.
-
-<details>
-<summary><strong>Request: square hero, landscape front, portrait custom view</strong></summary>
-
 ```json
 {
-  "document_path": "C:\\Models\\Plate.SLDPRT",
-  "request_id": "plate-shots-001",
+  "document_path": "C:\\Models\\Bearing unit.SLDASM",
+  "request_id": "unit-shots-001",
   "render_route": "project",
   "shots": [
     {"name": "hero", "view": "isometric", "aspect": "square"},
@@ -232,111 +226,82 @@ Render up to 12 explicit views with matching preview/final aspect ratios, then c
 }
 ```
 
-Presets are 1024×1024, 1920×1080, and 1080×1920. Supply both `width` and `height` to override a preset, up to 4096 pixels per edge.
+The [workflow guide](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/engineering-workflows.md#product-shot-packs) explains the two render routes and what they need. A long job returns an `operation_id`. Ask `pro_operation` for its state instead of sending the job again.
 
 </details>
 
-| Render route | Camera behavior | Requirements |
-|---|---|---|
-| **`project`** — used above | Fits an explicit perspective camera to verified native bounds and the output aspect ratio. Exports once, then renders owned SVPJ copies. | Compatible installed Offline Renderer and 2026 grouped export. |
-| **`addin`** — default | Transfers the current native model-view framing. Portrait composition may crop differently from the viewport. | Installed/licensed Visualize and 2025+ add-in API. |
+<details>
+<summary><strong>Change a SOLIDWORKS setting</strong></summary>
 
-The project route supports isometric/front/back/left/right and world-Y-up custom directions, with zoom-out factors of 0.25–1. Unsupported directions are rejected before CAD work. Routes do not silently fall back. Project-copy ground shadows are on and reflections off. [Full framing contract](docs/engineering-workflows.md#product-shot-packs).
+**Tool:** `pro_settings`
 
-**Result:** Native PNGs, exact dimensions and SHA-256 hashes, previews, a contact sheet, and a JSON manifest. The original model-view camera is restored and verified. Image integrity does not certify artistic quality or material fidelity.
+```json
+{"action": "set", "values": {"save_reminder_interval": 15}, "dry_run": false}
+```
 
-### Follow long-running work
+Without `"dry_run": false` the call only shows what would change. The answer has a `backup_id`, and `{"action": "restore", "backup_id": "...", "dry_run": false}` brings the old value back.
 
-A render or variant execution returns an `operation_id`. Poll `pro_operation` with `wait_seconds:20`. Retrieve a final image with `pro_result(kind="image")`; the default shot-pack image is the contact sheet. Select `artifact_id` for a particular shot.
+</details>
 
-Concise responses retain counts, failures, cleanup and report links. Full evidence is available through `details_uri` or `pro_result(kind="details")`.
+## What was tested
 
-## More of the toolkit
+| Check | Result for 0.9.1 |
+|---|---|
+| Live on SOLIDWORKS 2026 SP4.1 | All 94 CAD tools and 29 of the 42 PRO tools ran, and every case passed. The other 13 manage this server or need Visualize. |
+| Without SOLIDWORKS | 2,894 tests passed. They use stand-ins for the SOLIDWORKS API, and GitHub runs them on Windows and Linux with Python 3.11 to 3.13. |
+| Rendering | `pro_shot_pack` made the product picture above. The full rendering checks last ran with 0.7.0. |
+| Not tested | Other SOLIDWORKS versions. A passing case proves only the inputs it used. |
 
-- **Native modeling:** Independent sketches, extrusions, revolutions, sweeps, lofts, holes, ribs, patterns, shelling, body operations, dimensions, equations, materials, drawings and export.
-- **Health and repair:** Feature/equation/reference/mate diagnosis, optional deep checks, repair planning and separately authorized application.
-- **Presentation:** RGB batches, installed `.p2m` appearances, HDRI/background controls, supported light settings, model-view and named cameras.
-- **Assembly preparation:** Reference-preserving cloning, configuration selection, explicit poses and visibility control.
-- **Offline inspection:** STL topology/bounds/volume inspection, standalone HTML viewers, and SVG previews.
-- **Animation groundwork:** Native frame-preparation tools and geometric sheet bending. [Animation scope](docs/animation.md).
+The [test report](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/validation-v0.9.1.md) names every check, and the [evidence file](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/evidence/v0.9.1-live.json) holds the result of every case.
 
-## Verification
-
-**0.9.1 is checked by offline unit tests with fakes, by Ruff and by a live run on SOLIDWORKS 2026 SP4.1.** The live run covers all 94 CAD tools and 29 of the 42 PRO tools; the other 13 manage this server or need SOLIDWORKS Visualize. [What was and was not checked](docs/validation-v0.9.1.md). The GitHub matrix covers Windows/Linux with Python 3.11–3.13, plus a Windows wheel build that runs `twine check` and the installed `--selftest --offline`; Windows COM contracts are skipped on Linux.
-
-**v0.7.0 live evidence:** all 88 CAD tools of that version had passing native fixtures, combining the full catalogue run and a disclosed focused UI-restoration retest, with the independent engine tested with the external CAD MCP package uninstalled. [Exact coverage and evidence](docs/validation-v0.7.0.md).
-
-Real v0.7.0 acceptance on **SOLIDWORKS 2026 SP4.1** checked analytic plate volume, an intentionally failing requirement, three isolated variants, assembly bounds/clearance/mass, add-in renders, project-camera shot packs, and verified cleanup. This is evidence for the documented fixture and installation, not universal CAD or renderer compatibility.
+<details>
+<summary><strong>Run the checks yourself</strong></summary>
 
 ```powershell
+.\scripts\setup.ps1 -Dev
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\python.exe -m ruff check src tests scripts benchmarks
 .\.venv\Scripts\python.exe scripts\smoke_stdio.py
 ```
 
-The live cases need an open SOLIDWORKS. They work only on documents they create, restore the settings they change and write a JSON receipt. SOLIDWORKS adds their files to its recent documents, which pushes your own entries out of that list:
+The live cases need an open SOLIDWORKS. They work only on documents they create, and they restore the settings they change. SOLIDWORKS adds their files to its recent documents, which pushes your own entries out of that list.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\validate_live_090.py --list
 .\.venv\Scripts\python.exe scripts\validate_live_090.py --confirm-live
 ```
 
-The earlier native acceptance uses newly generated scratch documents and requires an initially empty running SOLIDWORKS session:
+</details>
 
-```powershell
-.\.venv\Scripts\python.exe scripts\validate_render_live.py --live --load-addin --output artifacts\render-check-new
-.\.venv\Scripts\python.exe scripts\validate_native_core_live.py --live --group all --output artifacts\native-core-check-new
-.\.venv\Scripts\python.exe scripts\validate_engineering_live.py --live --render --render-route project --output artifacts\engineering-check-new
-```
+## Limits
 
-[Verification report](docs/validation-v0.7.0.md) · [Portable native evidence](docs/evidence/v0.7.0-native.json) · [GitHub Actions](https://github.com/U-C4N/Solidworks-MCP-PRO/actions)
-
-## Requirements
-
-| Capability | Required environment |
+| For | You need |
 |---|---|
-| Offline mesh tools and portable tests | Python 3.11–3.13; no SOLIDWORKS session required. |
-| Native CAD workflows | Windows, installed/licensed SOLIDWORKS. |
-| Add-in rendering | Installed/licensed Visualize with 2025+ add-in API. |
-| Part-grouped SVPJ export / native project opening | 2026+ API. |
-| Project shot-pack route | Compatible installed Visualize Offline Renderer plus grouped export. |
+| CAD tools | Windows and a licensed SOLIDWORKS |
+| Rendering | An installed and licensed Visualize 2025 or newer. The `project` route needs 2026. |
+| Mesh inspection and previews | Python only |
 
-### Operating boundaries
+- **One job at a time.** All work in SOLIDWORKS runs one after the other. Other automation programs do not know about that queue.
+- **Builds are not all or nothing.** If a step fails, the finished steps stay. `pro_build` with `"on_error": "rollback"` removes them.
+- **Undo is for parts.** The checkpoints of `pro_undo` live in memory. They end with the document or the server.
+- **Measured does not mean approved.** The numbers describe the model. They say nothing about its strength or whether a shop can make it.
+- **Renders can differ from the viewport.** Visualize uses its own materials, so a color you set in SOLIDWORKS may look different there.
 
-- All native COM work is serialized on one STA worker. Independent automation clients do not share PRO's lease.
-- Plans are sequential and non-atomic. Earlier successful steps may remain after a later failure.
-- Request-ID replay protection and last-known operation status persist in `<workspace>/operations.jsonl`. After a restart or uncertain timeout, inspect native state before resubmitting.
-- Model identity, dimension names, tolerances, material choices, and movement targets must be explicit. Measurements do not establish manufacturing correctness.
-- Native scene/RealView behavior depends on the local installation. RGB readback does not prove Visualize `.p2m` fidelity.
-- Checkpoints of `pro_undo` work in parts, live in memory and end with the document or the server.
-- The connection doctor checks identity and catalogue evidence; it does not start CAD. An offline doctor report cannot establish another chat's live connection.
-
-Outputs default to `Documents/Solidworks-MCP-PRO`. Override with `SW_MCP_PRO_WORKSPACE`; generated client snippets use the checkout's `artifacts/` directory.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    A[MCP client] --> B[Schema and workflow validation]
-    B --> C[Operation registry and CAD lease]
-    C --> D[Independent engine / single COM STA]
-    D --> E[SOLIDWORKS]
-    D --> F[Visualize]
-    E --> G[Measurements and native files]
-    F --> H[PNG images and manifests]
-```
+Results go to `Documents\Solidworks-MCP-PRO`. The environment variable `SW_MCP_PRO_WORKSPACE` names another folder. The entries that setup writes use it for the `artifacts` folder of the checkout.
 
 ## Documentation
 
-| Get connected | Workflows and evidence | Rendering and internals |
-|---|---|---|
-| [Client setup](docs/clients.md) | [Engineering workflows](docs/engineering-workflows.md) | [Visualize integration](docs/visualize.md) |
-| [Troubleshooting](docs/troubleshooting.md) | [Changelog](CHANGELOG.md) | [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) |
-| [Configuration examples](configs/) | [v0.7.0 verification](docs/validation-v0.7.0.md) | [Animation groundwork](docs/animation.md) |
-| [Releases and packages](https://github.com/U-C4N/Solidworks-MCP-PRO/releases) | [Earlier workflow contracts](docs/fast-workflows.md) | [Historical performance evidence](docs/performance-benchmark.md) |
+| Topic | Read |
+|---|---|
+| Setup | [Clients](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/clients.md), [troubleshooting](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/troubleshooting.md), [versions and compatibility](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/compatibility.md) |
+| Workflows | [Checks, variants and shot packs](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/engineering-workflows.md), [plans, repair and results](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/fast-workflows.md), [rendering](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/visualize.md), [animation](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/animation.md) |
+| Inside | [Native engine](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/native-engine.md), [security](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/SECURITY.md), [contributing](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/CONTRIBUTING.md) |
+| Versions | [Changelog](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/CHANGELOG.md), [test reports](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/docs/validation.md), [releases](https://github.com/U-C4N/Solidworks-MCP-PRO/releases) |
+
+New in 0.9: live design with `pro_context`, `pro_build`, `pro_edit` and `pro_undo`, a doctor, 42 settings and six more CAD tools. 0.9.1 fixes what the first live run showed. The [changelog](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/CHANGELOG.md) lists every change.
 
 ## License
 
-The current CAD automation engine is implemented in this repository and requires no external CAD MCP engine. The project uses the Python MCP SDK and the libraries listed in [third-party notices](THIRD_PARTY_NOTICES.md). Versioned reports describe the implementation used by that release; historical benchmark timings do not measure the new engine.
+[MIT](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/LICENSE). The project uses the Python MCP SDK and the libraries in the [third-party notices](https://github.com/U-C4N/Solidworks-MCP-PRO/blob/main/THIRD_PARTY_NOTICES.md).
 
-Released under the **[MIT license](LICENSE)**. SOLIDWORKS and Visualize are trademarks of their respective owners. This is an independent integration.
+SOLIDWORKS and Visualize are trademarks of their owners. This project is independent of Dassault Systèmes.

@@ -64,6 +64,14 @@ All 136 tools of 0.9.0 keep their names, inputs and defaults.
 - `pro_settings` refuses `stl_quality=custom` and `shaded_quality=custom` with the advice to
   choose `coarse` or `fine`, already in the preview, unless the value is custom already.
 
+### Documentation
+
+- The README is new. Its pictures and numbers come from one bearing housing that 0.9.1
+  built, changed, checked, assembled and rendered on SOLIDWORKS 2026. The `pro_build` call
+  for it is in [docs/examples/bearing-housing.json](docs/examples/bearing-housing.json).
+- The tests check every example call in the README against the schema of its tool, and every
+  link into the repository.
+
 ## 0.9.0 — 2026-12-26
 
 No live SOLIDWORKS acceptance run: 0.9.0 is verified by offline unit tests and fakes
