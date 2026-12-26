@@ -1,5 +1,42 @@
 """Bounded presentation of complete, separately retained operation evidence."""
 from copy import deepcopy
+import json
+
+from .envelope import normalize_failure
+from .native.catalogue import READ_ONLY
+
+STEP_FIELDS = ("feature", "dimensions", "volume_mm3", "path", "previous_value", "value")
+
+
+def step_receipts(steps: list[dict], *, limit: int = 2048) -> list[dict]:
+    """One short row per executed plan step, enough to go on without the full evidence.
+
+    A read-only step keeps its whole result up to limit characters of compact
+    JSON, any other step its feature, dimensions and measured values, and a
+    failed step its code, message and hint.
+    """
+    rows = []
+    for step in steps:
+        row = {key: step.get(key) for key in ("index", "tool", "ok")}
+        if "status" in step:
+            row["status"] = step["status"]
+        result = step.get("result")
+        if isinstance(result, dict):
+            if step.get("ok") is False:
+                failure = normalize_failure({**result, "ok": False})
+                row.update(code=failure["code"], message=failure["message"][:1200])
+                if failure["hint"]:
+                    row["hint"] = failure["hint"]
+            elif step.get("tool") in READ_ONLY:
+                size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+                if size <= limit:
+                    row["result"] = deepcopy(result)
+                else:
+                    row["omitted_chars"] = size
+            else:
+                row.update({key: deepcopy(result[key]) for key in STEP_FIELDS if key in result})
+        rows.append(row)
+    return rows
 
 
 def summarize(data: dict, *, details: tuple[str, str] | None = None) -> dict:
@@ -16,6 +53,7 @@ def summarize(data: dict, *, details: tuple[str, str] | None = None) -> dict:
         "manifest_path", "manifest_uri", "contact_sheet", "manifest", "ranked_variants",
         "best_variant", "planned_variant_count", "source_document_unchanged", "state_unchanged",
         "render_route", "hint", "retryable", "mutation_started", "field", "request_key_released",
+        "worker", "failed_step", "completed_steps", "request_id", "plan_code",
     }
     result = {key: deepcopy(value) for key, value in data.items() if key in fields}
     # Preserve actionable failures even if the operation stopped before producing
@@ -40,6 +78,10 @@ def summarize(data: dict, *, details: tuple[str, str] | None = None) -> dict:
         result["step_count"] = len(data["steps"])
         if "plan_id" in data:
             result["steps"] = deepcopy(data["steps"])
+        # Executed plan steps only: repair and dry-run steps have no outcome.
+        elif data["steps"] and all(isinstance(step, dict) and "tool" in step and "ok" in step
+                                   for step in data["steps"]):
+            result["step_results"] = step_receipts(data["steps"])
     if isinstance(data.get("operations"), list):
         result["operations"] = deepcopy(data["operations"][:20])
         result["operation_count"] = len(data["operations"])

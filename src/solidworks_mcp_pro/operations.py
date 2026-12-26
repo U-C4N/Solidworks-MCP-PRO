@@ -23,7 +23,8 @@ import time
 from typing import Awaitable, Callable
 from uuid import uuid4
 
-from .envelope import PRE_MUTATION
+from .envelope import INDETERMINATE_FLAGS, PRE_MUTATION
+from .storage import exclusive_file
 
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
 _CODE_PREFIX = re.compile(r"([A-Z][A-Z0-9_]{2,63}): ")
@@ -81,14 +82,22 @@ def _failure_from_exception(exc: Exception) -> dict:
 
 
 def _refused_unchanged(result: dict) -> bool:
-    """A refusal that started no change, so a corrected retry may reuse its key."""
+    """A refusal that started no change, so a corrected retry may reuse its key.
+
+    Any code counts when nothing in the result hints at a change; a code from
+    PRE_MUTATION is only ever used before one, so it counts on its own.
+    """
     if result.get("ok") is not False or result.get("mutation_started") is not False:
+        return False
+    if result.get("status") == "indeterminate":
         return False
     code = result.get("code")
     error = result.get("error")
     if not isinstance(code, str) and isinstance(error, dict):
         code = error.get("code")
-    return code in PRE_MUTATION
+    if code == "CAD_POSTCONDITION_FAILED":
+        return False
+    return code in PRE_MUTATION or not any(result.get(flag) is True for flag in INDETERMINATE_FLAGS)
 
 
 @dataclass
@@ -125,8 +134,8 @@ class OperationRegistry:
     mutation: replaying it returns OPERATION_RESULT_EXPIRED, polling its id
     returns OPERATION_EXPIRED. Tombstones are bounded by max_tombstones.
 
-    A failure that says it started no change (mutation_started false) with a
-    pre-mutation code, such as NATIVE_WORKER_STALLED or DOCUMENT_NOT_AUTHORIZED,
+    A failure that says it started no change (mutation_started false) and shows
+    no sign of one, such as NATIVE_WORKER_STALLED or DOCUMENT_NOT_AUTHORIZED,
     releases its key: the result stays readable by operation id and carries
     request_key_released, and the same key may start the corrected call.
 
@@ -219,29 +228,15 @@ class OperationRegistry:
     # -- journal ----------------------------------------------------------
 
     def _load_journal(self) -> None:
-        path = self.journal_path
-        if path is None:
+        if self.journal_path is None:
             return
         try:
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
-                lines = handle.readlines()
+            self._journal_records, self._journal_lines, _ = self._read_journal()
         except FileNotFoundError:
             return
         except OSError as exc:
             self.journal_error = f"{type(exc).__name__}: {exc}"
             return
-        for line in lines:
-            if not line.strip():
-                continue
-            self._journal_lines += 1
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not self._valid_record(record):
-                continue
-            self._journal_records.pop(record["operation_id"], None)
-            self._journal_records[record["operation_id"]] = record
         for record in self._journal_records.values():
             finished = record["event"] == "finished"
             self._add_tombstone({
@@ -251,6 +246,24 @@ class OperationRegistry:
                 "status": record["status"] if finished else "indeterminate",
                 "finished_at": record.get("at") if finished else None,
             })
+
+    def _read_journal(self) -> tuple[dict[str, dict], int, int]:
+        """The latest record per operation by most recent event, the line count and the byte size."""
+        raw = self.journal_path.read_bytes()
+        records: dict[str, dict] = {}
+        count = 0
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            count += 1
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if self._valid_record(record):
+                records.pop(record["operation_id"], None)
+                records[record["operation_id"]] = record
+        return records, count, len(raw)
 
     @staticmethod
     def _valid_record(record) -> bool:
@@ -296,22 +309,43 @@ class OperationRegistry:
         """Rewrite the journal with the latest max_tombstones operations.
 
         Still-running operations always keep their started record, so a
-        restart reads them back as indeterminate.
+        restart reads them back as indeterminate. Other servers may share the
+        file: records this registry never saw are kept too (their own latest
+        max_tombstones, and every one without a finish), written last so that
+        a reader with the same bound still finds them. When another server is
+        compacting or appends meanwhile, this one tries again at its next event.
         """
-        records = list(self._journal_records.items())
-        latest = set(operation_id for operation_id, _ in records[-self.max_tombstones:])
-        kept = {
-            operation_id: record for operation_id, record in records
-            if operation_id in latest or (
-                operation_id in self._operations and self._operations[operation_id].status == "running"
-            )
-        }
-        temporary = self.journal_path.with_name(self.journal_path.name + ".tmp")
-        with temporary.open("w", encoding="utf-8") as handle:
-            for record in kept.values():
-                handle.write(json.dumps(record, ensure_ascii=True) + "\n")
-        os.replace(temporary, self.journal_path)
-        self._journal_records = kept
+        path = self.journal_path
+        with exclusive_file(path.with_name(path.name + ".lock")) as held:
+            if not held:
+                return
+            on_disk, _, size = self._read_journal()
+            own = {
+                # Another server may have finished an operation that was running when we loaded it.
+                operation_id: record if operation_id in self._operations else on_disk.get(operation_id, record)
+                for operation_id, record in self._journal_records.items()
+            }
+            latest = set(list(own)[-self.max_tombstones:])
+            own = {
+                operation_id: record for operation_id, record in own.items()
+                if operation_id in latest or (
+                    operation_id in self._operations and self._operations[operation_id].status == "running"
+                )
+            }
+            foreign = {operation_id: record for operation_id, record in on_disk.items()
+                       if operation_id not in self._journal_records}
+            latest = set(list(foreign)[-self.max_tombstones:])
+            foreign = {operation_id: record for operation_id, record in foreign.items()
+                       if operation_id in latest or record["event"] == "started"}
+            kept = [*own.values(), *foreign.values()]
+            temporary = path.with_name(path.name + ".tmp")
+            with temporary.open("w", encoding="utf-8") as handle:
+                for record in kept:
+                    handle.write(json.dumps(record, ensure_ascii=True) + "\n")
+            if path.stat().st_size != size:
+                return
+            os.replace(temporary, path)
+        self._journal_records = own
         self._journal_lines = len(kept)
 
     @staticmethod
@@ -462,16 +496,24 @@ class OperationRegistry:
         """Metadata only, newest first; results are available via poll."""
         return [operation.metadata() for operation in reversed(list(self._operations.values()))]
 
-    async def drain(self) -> None:
+    async def drain(self, timeout: float | None = None) -> bool:
         """Wait for unfinished work before normal server shutdown.
 
-        Cancelling the draining caller propagates cancellation to that caller
-        only: the registry's operation tasks continue and another drain/poll
-        can join them. Stop accepting MCP requests before draining; operations
-        added during a wait are picked up on the next pass.
+        Return True once nothing runs, or False when timeout seconds pass
+        first; without a timeout the wait is unlimited. Neither a timeout nor
+        cancelling the draining caller touches the registry's operation tasks:
+        they continue and another drain/poll can join them. Stop accepting MCP
+        requests before draining; operations added during a wait are picked up
+        on the next pass.
         """
-        while pending := [
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while pending := {
             operation.task for operation in self._operations.values()
             if operation.task is not None and not operation.task.done()
-        ]:
-            await asyncio.gather(*(asyncio.shield(task) for task in pending), return_exceptions=True)
+        }:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return False
+            # asyncio.wait never cancels the tasks it waits for.
+            await asyncio.wait(pending, timeout=remaining)
+        return True

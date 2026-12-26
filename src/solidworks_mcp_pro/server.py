@@ -11,6 +11,7 @@ import json
 import math
 from pathlib import Path
 import platform
+import sys
 from typing import Callable
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -315,7 +316,7 @@ class ProApplication:
             return [types.Resource(uri="solidworks-pro://guide", name="PRO guide", mimeType="text/markdown"),
                     types.Resource(uri="solidworks://guide", name="Native CAD guide", mimeType="text/markdown")] + [
                 types.Resource(uri="solidworks-pro://artifact/" + key, name=key, mimeType=mime)
-                for key, (_, mime) in self.store.items.items()]
+                for key, (_, mime) in list(self.store.items.items())]
 
         @self.server.read_resource()
         async def read_resource(uri):
@@ -446,7 +447,7 @@ class ProApplication:
                 include_images = arguments.get("kind", "details") == "image"
             if summary:
                 requested_images = data.get("image_artifacts", []) if include_images else []
-                data = self._summary(data)
+                data = self._summary(data, name)
                 if requested_images:
                     data["image_artifacts"] = requested_images
             return self._result(data, include_images=include_images)
@@ -459,17 +460,23 @@ class ProApplication:
                                            for part in exc.absolute_path)
             return self._result(normalize_failure(failure))
 
-    def _summary(self, data: dict) -> dict:
+    def _summary(self, data: dict, name: str) -> dict:
         from .results import summarize
         details = None
-        if data.get("operation_status") != "running" and data.get("status") != "running":
-            identity = data.get("operation_id")
-            if identity and identity in self.detail_artifacts:
-                details = self.detail_artifacts[identity]
+        identity = data.get("operation_id")
+        # Listings and dry runs leave no evidence file: repeating them is free.
+        if (identity or name in NEW_WORKFLOWS) and "running" not in (data.get("operation_status"), data.get("status")):
+            published = self.detail_artifacts.get(identity)
+            if published is not None and published[0].rsplit("/", 1)[1] in self.store.items:
+                details = published
             else:
                 try:
-                    path = self.store.allocate("-details.json")
-                    path.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+                    if published is not None:
+                        # The bounded index dropped it; the file is still there.
+                        path = Path(published[1])
+                    else:
+                        path = self.store.allocate("-details.json")
+                        path.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding="utf-8")
                     details = (self.store.register(path, "application/json"), str(path))
                     if identity:
                         self.detail_artifacts[identity] = details
@@ -559,6 +566,8 @@ class ProApplication:
             result = await self.registry.poll(args["operation_id"], 0)
             if result.get("operation_status") == "running" or result.get("ok") is False and "operation_id" not in result:
                 return result
+            if result.get("status") == "expired":
+                return result
             if args.get("kind", "details") == "image":
                 keys = result.get("image_artifacts", [])
                 wanted = args.get("artifact_id")
@@ -567,6 +576,8 @@ class ProApplication:
                 if not keys:
                     raise ValueError("This operation has no verified image artifacts")
                 key = wanted or keys[-1]
+                if key not in self.store.items:
+                    raise ValueError("This image is no longer indexed; open its local path from kind=details")
                 path, mime = self.store.items[key]
                 return {"ok": True, "operation_id": args["operation_id"], "path": str(path),
                         "source_operation_ok": result.get("ok"), "operation_status": result.get("operation_status"),
@@ -657,11 +668,12 @@ class ProApplication:
                 return await self.engine.execute(args["steps"], request_id=args["request_id"], dry_run=True)
             key = self._key("plan", args["request_id"], args)
             async def plan():
-                # engine.execute queues on the execution lock itself: check first.
-                stalled = self._stalled()
-                if stalled is not None:
-                    return stalled
-                return await self.engine.execute(args["steps"], request_id=args["request_id"], dry_run=False)
+                # A malformed plan is refused at once instead of queuing for CAD.
+                rejected = self.engine.precheck(args["steps"], request_id=args["request_id"])
+                if rejected is not None:
+                    return rejected
+                return await self._locked(lambda: self.engine.execute(
+                    args["steps"], request_id=args["request_id"], dry_run=False, locked=True))
             return await self.registry.run(name, plan, key=key)
         if name == "pro_inspect_stl":
             return {"ok": True, **await asyncio.to_thread(inspect_stl, Path(args["path"]))}
@@ -800,6 +812,18 @@ class ProApplication:
         return {"ok": True, **result, "resource_uri": uri}
 
 
+async def _drain_for_shutdown(app: ProApplication) -> None:
+    """Wait for running work, but not for a worker that is stuck in SOLIDWORKS."""
+    while not await app.registry.drain(timeout=2):
+        if app._stalled() is None:
+            continue
+        left = ", ".join(f"{item['name']} ({item['operation_id']})"
+                         for item in app.registry.list_recent() if item["status"] == "running")
+        print(f"solidworks-mcp-pro: the SOLIDWORKS worker is stalled; left unfinished: {left}",
+              file=sys.stderr, flush=True)
+        return
+
+
 async def serve(workspace: Path, *, tool_profile: str = "full"):
     backend = NativeBackend()
     app = ProApplication(backend, workspace, tool_profile=tool_profile)
@@ -808,7 +832,7 @@ async def serve(workspace: Path, *, tool_profile: str = "full"):
         async with stdio_server() as (read, write):
             await app.server.run(read, write, app.server.create_initialization_options())
     finally:
-        await app.registry.drain()
+        await _drain_for_shutdown(app)
         backend.close()
 
 

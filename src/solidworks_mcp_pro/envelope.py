@@ -21,7 +21,7 @@ HINTS: dict[str, str] = {
     "DOCUMENT_READ_ONLY": (
         "Close the document in SOLIDWORKS and reopen it with write access, or save to a new path."
     ),
-    "NOT_CONNECTED": "Start SOLIDWORKS and call the connect tool before trying again.",
+    "NOT_CONNECTED": "Start SOLIDWORKS, then call `get_status` to attach to it before trying again.",
     "NO_ACTIVE_DOCUMENT": "Open or create a document in SOLIDWORKS, then call the tool again.",
     "ACTIVE_DOCUMENT_CHANGED": (
         "Check which document is active now and repeat the call against the intended document."
@@ -34,15 +34,17 @@ HINTS: dict[str, str] = {
     "RELATIVE_PATH": "Pass an absolute path, such as C:\\Work\\part.sldprt, instead of a relative one.",
     "INVALID_ARGUMENT": "Fix the argument named in field or message and call the tool again.",
     "LARGE_FILE_OPT_IN_REQUIRED": (
-        "Pass allow_large_file=true to confirm that processing this large file is intended."
+        "Pass allow_large=true to confirm that processing this large file is intended."
     ),
     "SAVE_PATH_REQUIRED": "Pass an absolute save path because this document has never been saved.",
     "OPERATION_CAPACITY": (
         "Wait for a running operation to finish or cancel one, then start this operation again."
     ),
-    "OPERATION_EXPIRED": "Start the operation again because its record has expired.",
+    "OPERATION_EXPIRED": (
+        "Its result is no longer stored, so inspect the document and use a new request_id for new work."
+    ),
     "OPERATION_RESULT_EXPIRED": (
-        "Run the operation again because its stored result has expired and was discarded."
+        "This request_id was already used, so inspect the document and use a new request_id for new work."
     ),
     "OPERATION_KEY_CONFLICT": (
         "Use a new idempotency key, or resend the exact same arguments with the existing key."
@@ -52,6 +54,18 @@ HINTS: dict[str, str] = {
     ),
     "NATIVE_QUEUE_FULL": "Wait for queued native calls to finish, then retry this call.",
     "VISUALIZE_RENDERER_BUSY": "Wait for the current Visualize render to finish, then retry.",
+    "RENDERER_BUSY": "Wait for the running Visualize renderer to finish, then retry.",
+    "CAD_BUSY": (
+        "Another SolidWorks MCP PRO process is using SOLIDWORKS, so wait for it or close it, then retry."
+    ),
+    "OUTPUT_REUSED": "Give each plan step its own output path, or pass overwrite=true on the later step.",
+    "WORKER_CLOSED": "The server is shutting down, so restart it and then call the tool.",
+    "UNSAVED_CHANGES_PRESENT": (
+        "Ask the user whether to keep the unsaved changes, then save the document or discard them explicitly."
+    ),
+    "SOLIDWORKS_NOT_ATTACHABLE": (
+        "Wait until SOLIDWORKS has started, and run it and this server with the same Windows privileges."
+    ),
     "CAD_POSTCONDITION_FAILED": (
         "Inspect the document state, undo any partial change if needed, and adjust the request."
     ),
@@ -65,6 +79,8 @@ RETRYABLE: frozenset[str] = frozenset(
         "NATIVE_QUEUE_FULL",
         "NATIVE_WORKER_STALLED",
         "VISUALIZE_RENDERER_BUSY",
+        "RENDERER_BUSY",
+        "CAD_BUSY",
         "OPERATION_CAPACITY",
     }
 )
@@ -88,6 +104,13 @@ PRE_MUTATION: frozenset[str] = frozenset(
         "OPERATION_RESULT_EXPIRED",
         "NATIVE_WORKER_STALLED",
         "NATIVE_QUEUE_FULL",
+        "CAD_BUSY",
+        "OUTPUT_REUSED",
+        "WORKER_CLOSED",
+        "UNSAVED_CHANGES_PRESENT",
+        "SOLIDWORKS_NOT_ATTACHABLE",
+        "VISUALIZE_RENDERER_BUSY",
+        "RENDERER_BUSY",
     }
 )
 
@@ -96,7 +119,7 @@ DEFAULT_CODE = "TOOL_ERROR"
 
 _EXCEPTION_PREFIX = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception): ")
 _CODE_PREFIX = re.compile(r"^([A-Z][A-Z0-9_]{2,63}): ")
-_INDETERMINATE_FLAGS = ("outcome_may_be_indeterminate", "changes_may_remain", "partial_state_possible")
+INDETERMINATE_FLAGS = ("outcome_may_be_indeterminate", "changes_may_remain", "partial_state_possible")
 _FAILED_STATUSES = frozenset({"failed", "error"})
 
 
@@ -171,7 +194,7 @@ def normalize_failure(data: dict) -> dict:
         mutation_started: bool | None = explicit_mutation
     elif code in PRE_MUTATION:
         mutation_started = False
-    elif any(data.get(flag) is True for flag in _INDETERMINATE_FLAGS):
+    elif any(data.get(flag) is True for flag in INDETERMINATE_FLAGS):
         mutation_started = True
     else:
         mutation_started = None

@@ -2,13 +2,13 @@
 
 This module never retries a CAD operation and never promises plan rollback.
 A cancelled invocation can have changed SolidWorks; its request ID is therefore
-retained as indeterminate until the process exits.
+retained as indeterminate.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -22,18 +22,62 @@ from typing import Any, Awaitable, Callable
 
 from jsonschema.validators import validator_for
 
+from .envelope import INDETERMINATE_FLAGS, _split_prefix, normalize_failure
+from .native.catalogue import READ_ONLY
+from .operations import _exception_attribute, _refused_unchanged
 from .validation import augment_schema, guard_native_write, normalize_args, validate_result
 
 MAX_STEPS = 32
 MAX_PAYLOAD_BYTES = 256 * 1024
 MAX_REQUESTS = 256
 MAX_AUDIT_RECORDS = 256
+MAX_AUDIT_BYTES = 5 * 1024 * 1024
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 _CODE_TOOL = re.compile(
     r"(?:^|[^a-z0-9])(?:exec|execute|eval|shell|bash|powershell|python|vba|macro|script|"
     r"code|command|cmd|terminal|interpreter|javascript|subprocess)(?:[^a-z0-9]|$)",
     re.IGNORECASE,
 )
+# Vetted native features whose names only look like code execution.
+_SAFE_TOOLS = frozenset({"add_shell"})
+
+
+class PlanRejected(ValueError):
+    """A plan refused before any call; field is a JSON pointer into the request."""
+
+    def __init__(self, message: str, field: str | None = None):
+        super().__init__(message)
+        self.field = field
+
+
+def _pointer(*parts: Any) -> str:
+    return "".join("/" + str(part).replace("~", "~0").replace("/", "~1") for part in parts)
+
+
+def _rejection(exc: Exception, request_id: Any) -> dict:
+    message = str(exc)
+    result = {"ok": False, "status": "rejected", "code": _split_prefix(message)[0] or "INVALID_ARGUMENT",
+              "error": message, "mutation_started": False, "executed_steps": 0}
+    if type(request_id) is str:
+        result["request_id"] = request_id
+    if getattr(exc, "field", None) is not None:
+        result["field"] = exc.field
+    return result
+
+
+def _exception_response(exc: Exception) -> dict:
+    """The call may have changed CAD before raising, unless the exception says otherwise."""
+    response = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
+    for name in ("retryable", "mutation_started"):
+        value = _exception_attribute(exc, name)
+        if type(value) is bool:
+            response[name] = value
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code:
+        response["code"] = code
+    if response.get("mutation_started") is not False:
+        response["outcome_may_be_indeterminate"] = True
+    return response
 
 
 def _json_bytes(value: Any) -> bytes:
@@ -67,8 +111,10 @@ class WorkflowEngine:
     stops the plan. All plans share ``execution_lock``; a caller can also use
     that lock for standalone native calls, but invoke must not reacquire it.
 
-    Replay protection lasts for this engine/process only. Once 256 execution
-    IDs are retained, new IDs are refused instead of evicting old evidence.
+    Replay protection here covers the newest MAX_REQUESTS execution IDs: the
+    oldest finished one is dropped first, a running one never. The server's
+    operation registry and its journal protect dropped IDs. A plan that was
+    refused before any change does not keep its ID.
     """
 
     def __init__(
@@ -89,7 +135,7 @@ class WorkflowEngine:
         self.audit_path = Path(audit_path) if audit_path is not None else None
         self.execution_lock = asyncio.Lock()
         self._execution_scope = execution_scope or nullcontext
-        self._requests: dict[str, tuple[str, dict]] = {}
+        self._requests: OrderedDict[str, tuple[str, dict]] = OrderedDict()
         self._records: deque[dict] = deque(maxlen=MAX_AUDIT_RECORDS)
 
     @asynccontextmanager
@@ -112,42 +158,64 @@ class WorkflowEngine:
         if self.audit_path is not None:
             try:
                 self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+                self._rotate_audit()
                 with self.audit_path.open("a", encoding="utf-8", newline="\n") as stream:
                     stream.write(json.dumps(record, allow_nan=False, ensure_ascii=True) + "\n")
             except (OSError, ValueError) as exc:
                 return f"Audit persistence failed: {type(exc).__name__}: {str(exc)[:300]}"
         return None
 
+    def _rotate_audit(self) -> None:
+        """Move a full audit file aside; a failed move only postpones it."""
+        path = self.audit_path
+        try:
+            if path.stat().st_size > MAX_AUDIT_BYTES:
+                os.replace(path, path.with_name(f"{path.stem}.1{path.suffix}"))
+        except OSError:
+            pass
+
+    @staticmethod
+    def _is_plan_tool(name: str) -> bool:
+        return name in _SAFE_TOOLS or not (name.lower().startswith("pro_") or _CODE_TOOL.search(name))
+
     def _validate(self, steps: list[dict], request_id: str, dry_run: bool) -> bytes:
         if type(request_id) is not str or not _REQUEST_ID.fullmatch(request_id):
-            raise ValueError("request_id must be 1..128 letters, digits, dots, colons, underscores or hyphens")
+            raise PlanRejected("request_id must be 1..128 letters, digits, dots, colons, underscores or hyphens",
+                               "/request_id")
         if type(dry_run) is not bool:
-            raise ValueError("dry_run must be a boolean")
+            raise PlanRejected("dry_run must be a boolean", "/dry_run")
         if type(steps) is not list or not 1 <= len(steps) <= MAX_STEPS:
-            raise ValueError("steps must contain between 1 and 32 calls")
+            raise PlanRejected("steps must contain between 1 and 32 calls", "/steps")
         payload = _json_bytes(steps)
         if len(payload) > MAX_PAYLOAD_BYTES:
-            raise ValueError("Plan JSON exceeds 256 KiB")
+            raise PlanRejected("Plan JSON exceeds 256 KiB", "/steps")
         normalized_steps = []
         for index, step in enumerate(steps, start=1):
+            pointer = ("steps", index - 1)
             if type(step) is not dict or set(step) != {"tool", "arguments"}:
-                raise ValueError(f"Step {index} requires exactly tool and arguments")
+                raise PlanRejected(f"Step {index} requires exactly tool and arguments", _pointer(*pointer))
             name, arguments = step["tool"], step["arguments"]
             if type(name) is not str or type(arguments) is not dict:
-                raise ValueError(f"Step {index}: tool must be a string and arguments an object")
-            if name.lower().startswith("pro_") or _CODE_TOOL.search(name):
-                raise ValueError(f"Step {index}: recursive or code-execution tool is not permitted")
+                raise PlanRejected(f"Step {index}: tool must be a string and arguments an object",
+                                   _pointer(*pointer))
+            if not self._is_plan_tool(name):
+                raise PlanRejected(f"Step {index}: recursive or code-execution tool is not permitted",
+                                   _pointer(*pointer, "tool"))
             if name not in self._validators:
-                raise ValueError(f"Step {index}: unknown tool {name!r}")
-            arguments = normalize_args(name, arguments)
+                raise PlanRejected(f"Step {index}: unknown tool {name!r}", _pointer(*pointer, "tool"))
+            try:
+                arguments = normalize_args(name, arguments)
+            except ValueError as exc:
+                raise PlanRejected(str(exc), _pointer(*pointer, "arguments")) from exc
             error = next(self._validators[name].iter_errors(arguments), None)
             if error is not None:
                 location = "/".join(str(part) for part in error.absolute_path) or "arguments"
-                raise ValueError(f"Step {index} ({name}), {location}: {error.message[:500]}")
+                raise PlanRejected(f"Step {index} ({name}), {location}: {error.message[:500]}",
+                                   _pointer(*pointer, "arguments", *error.absolute_path))
             normalized_steps.append({"tool": name, "arguments": arguments})
         payload = _json_bytes(normalized_steps)
         if len(payload) > MAX_PAYLOAD_BYTES:
-            raise ValueError("Normalized plan JSON exceeds 256 KiB")
+            raise PlanRejected("Normalized plan JSON exceeds 256 KiB", "/steps")
         return payload
 
     @staticmethod
@@ -155,26 +223,70 @@ class WorkflowEngine:
         from .validation import FILE_WRITE_TOOLS
 
         targets = set()
-        for step in steps:
+        for index, step in enumerate(steps):
             name, arguments = step["tool"], step["arguments"]
-            guard_native_write(name, arguments)
+            field = _pointer("steps", index, "arguments", "path")
+            try:
+                guard_native_write(name, arguments)
+            except (ValueError, OSError) as exc:
+                raise PlanRejected(str(exc), field) from exc
             if name in FILE_WRITE_TOOLS:
                 target = os.path.normcase(str(Path(arguments["path"]).resolve()))
                 if target in targets and not arguments.get("overwrite", False):
-                    raise ValueError("OUTPUT_REUSED: a later plan step would overwrite an earlier output; use distinct paths or overwrite=true")
+                    raise PlanRejected("OUTPUT_REUSED: a later plan step would overwrite an earlier output; "
+                                       "use distinct paths or overwrite=true", field)
                 targets.add(target)
 
-    async def execute(self, steps: list[dict], *, request_id: str, dry_run: bool = True) -> dict:
+    def precheck(self, steps: list[dict], *, request_id: str) -> dict | None:
+        """The rejection of a malformed plan, or None; needs no lock and reads no files."""
+        try:
+            self._validate(steps, request_id, False)
+        except (ValueError, TypeError, RecursionError) as exc:
+            return _rejection(exc, request_id)
+        return None
+
+    def _remember(self, request_id: str, fingerprint: str, result: dict) -> None:
+        while len(self._requests) >= MAX_REQUESTS:
+            oldest = next((key for key, (_, kept) in self._requests.items() if kept["status"] != "running"), None)
+            if oldest is None:
+                break
+            del self._requests[oldest]
+        self._requests[request_id] = (fingerprint, result)
+
+    @staticmethod
+    def _step_failure(index: int, name: str, response: dict, changed: bool) -> dict:
+        """The failing step's own code, message, hint and field, as the plan's failure."""
+        failure = normalize_failure({**response, "ok": False})
+        mutation_started = True if changed else failure["mutation_started"]
+        message = f"Step {index} ({name}) failed: {failure['message'][:1000]}"
+        if changed:
+            message += " (changes of earlier steps remain)"
+        result = {"code": failure["code"], "plan_code": "PLAN_STEP_FAILED", "error": message,
+                  "hint": failure["hint"], "mutation_started": mutation_started,
+                  "retryable": failure["retryable"] and mutation_started is not True}
+        result.update({flag: True for flag in INDETERMINATE_FLAGS if response.get(flag) is True})
+        if response.get("status") == "indeterminate":
+            result["outcome_may_be_indeterminate"] = True
+        if isinstance(response.get("field"), str):
+            result["field"] = _pointer("steps", index - 1, "arguments") + (
+                "/" + response["field"].lstrip("/") if response["field"].strip("/") else "")
+        if isinstance(response.get("worker"), dict):
+            result["worker"] = deepcopy(response["worker"])
+        return result
+
+    async def execute(self, steps: list[dict], *, request_id: str, dry_run: bool = True,
+                      locked: bool = False) -> dict:
         """Validate all steps, then optionally execute in order and stop on failure.
 
         Failed/cancelled plans retain completed changes; inspect the document
         before issuing a new request ID. A dry run neither calls CAD nor
-        reserves its request ID.
+        reserves its request ID. With locked=True the caller already holds
+        execution_lock and the execution scope, so neither is taken here.
         """
         try:
             payload = self._validate(steps, request_id, dry_run)
         except (ValueError, TypeError, RecursionError) as exc:
-            return {"ok": False, "status": "rejected", "error": str(exc), "executed_steps": 0}
+            return _rejection(exc, request_id)
         fingerprint = hashlib.sha256(payload).hexdigest()
         # Work from the validated snapshot even if the caller mutates its input.
         steps = json.loads(payload)
@@ -194,7 +306,7 @@ class WorkflowEngine:
             try:
                 self._validate_outputs(steps)
             except (ValueError, OSError) as exc:
-                return {"ok": False, "status": "rejected", "error": str(exc), "executed_steps": 0}
+                return _rejection(exc, request_id)
             record(event="plan_validated", status="validated", step_count=len(steps), fingerprint=fingerprint)
             return finish({
                 "ok": True, "status": "validated", "request_id": request_id,
@@ -203,34 +315,28 @@ class WorkflowEngine:
                 "rollback": "not_attempted", "idempotency_scope": "current_process",
             })
 
-        async with self._execution_context():
+        async with nullcontext() if locked else self._execution_context():
             previous = self._requests.get(request_id)
             if previous is not None:
                 previous_fingerprint, result = previous
                 if previous_fingerprint != fingerprint:
-                    return {
-                        "ok": False, "status": "rejected", "request_id": request_id,
-                        "error": "request_id was already used for a different plan", "executed_steps": 0,
-                    }
+                    return _rejection(PlanRejected(
+                        "OPERATION_KEY_CONFLICT: request_id was already used for a different plan",
+                        "/request_id"), request_id)
                 record(event="plan_replayed", status=result["status"])
                 return finish({**deepcopy(result), "replayed": True})
             try:
                 self._validate_outputs(steps)
             except (ValueError, OSError) as exc:
-                return {"ok": False, "status": "rejected", "error": str(exc), "executed_steps": 0}
-            if len(self._requests) >= MAX_REQUESTS:
-                return {
-                    "ok": False, "status": "rejected", "request_id": request_id,
-                    "error": f"Session request limit reached ({MAX_REQUESTS}). Inspect/audit pending work before restarting.",
-                    "executed_steps": 0,
-                }
+                return _rejection(exc, request_id)
 
             result = {
                 "ok": False, "status": "running", "request_id": request_id,
                 "dry_run": False, "steps": [], "completed_steps": 0, "executed_steps": 0,
                 "rollback": "not_attempted", "idempotency_scope": "current_process",
             }
-            self._requests[request_id] = (fingerprint, result)
+            self._remember(request_id, fingerprint, result)
+            changed = False
             record(event="plan_started", status="running", step_count=len(steps), fingerprint=fingerprint)
             for index, step in enumerate(steps, 1):
                 name = step["tool"]
@@ -254,9 +360,7 @@ class WorkflowEngine:
                     finish(result)
                     raise
                 except Exception as exc:
-                    # The call may have changed CAD before raising; no retry.
-                    response = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:500]}",
-                                "outcome_may_be_indeterminate": True}
+                    response = _exception_response(exc)
 
                 success = response.get("ok") is not False and response.get("isError") is not True
                 result["steps"].append({"index": index, "tool": name, "ok": success, "result": deepcopy(response)})
@@ -265,10 +369,14 @@ class WorkflowEngine:
                        duration_ms=round((time.monotonic() - started) * 1000, 3))
                 if not success:
                     result.update(status="failed", failed_step=index,
-                                  error="Plan stopped after a failed call; earlier completed changes remain.")
+                                  **self._step_failure(index, name, response, changed))
+                    if _refused_unchanged(result):
+                        # Nothing changed, so the corrected plan may reuse this ID.
+                        del self._requests[request_id]
                     record(event="plan_finished", status="failed", completed_steps=result["completed_steps"])
                     return deepcopy(finish(result))
                 result["completed_steps"] = index
+                changed = changed or name not in READ_ONLY
 
             result.update(ok=True, status="completed")
             record(event="plan_finished", status="completed", completed_steps=len(steps))

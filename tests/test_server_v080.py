@@ -1,13 +1,15 @@
 """0.8.0 server wiring: error envelope, persistent registry, stall fail-fast, allow_edit, help, selftest."""
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import time
 
 import pytest
 
 from solidworks_mcp_pro import server as server_module
-from solidworks_mcp_pro.native.catalogue import tool_groups
+from solidworks_mcp_pro.native.catalogue import list_tools as list_native_tools, tool_groups
 from solidworks_mcp_pro.server import ProApplication
+from solidworks_mcp_pro.storage import CadLease
 from test_fast_server import WorkflowBackend
 from test_server import FakeBackend
 
@@ -327,3 +329,177 @@ async def test_plan_stalled_after_dispatch_can_reuse_its_request_id(tmp_path, mo
     second = await app.call("pro_run_plan", args)
     assert not second.isError and not second.structuredContent.get("replayed")
     assert backend.calls == [("new_part", {})]
+
+
+class NativeCatalogueBackend(StallBackend):
+    async def list_tools(self):
+        return list_native_tools()
+
+
+BOX = {"width_mm": 10, "height_mm": 10, "depth_mm": 5}
+
+
+async def test_rejected_plan_can_be_corrected_with_the_same_request_id(tmp_path, monkeypatch):
+    backend = NativeCatalogueBackend()
+    app = await make_app(tmp_path, monkeypatch, backend, "compact")
+    def plan(width):
+        return {"request_id": "p", "dry_run": False, "steps": [
+            {"tool": "add_box", "arguments": BOX}, {"tool": "add_box", "arguments": {**BOX, "width_mm": width}}]}
+    rejected = (await app.call("pro_run_plan", plan("ten"))).structuredContent
+    assert rejected["code"] == "INVALID_ARGUMENT" and rejected["status"] == "rejected"
+    assert rejected["field"] == "/steps/1/arguments/width_mm" and rejected["mutation_started"] is False
+    assert rejected["request_key_released"] is True and backend.calls == []
+    corrected = await app.call("pro_run_plan", plan(20))
+    assert not corrected.isError and len(backend.calls) == 2
+
+
+async def test_invalid_plan_is_rejected_at_once_while_cad_is_in_use(tmp_path, monkeypatch):
+    app = await make_app(tmp_path, monkeypatch, NativeCatalogueBackend("busy"))
+    async with app.engine.execution_lock:
+        result = await asyncio.wait_for(app.call("pro_run_plan", {
+            "request_id": "p", "dry_run": False, "steps": [{"tool": "add_box", "arguments": {}}]}), timeout=2)
+    assert result.structuredContent["code"] == "INVALID_ARGUMENT"
+
+
+async def test_more_than_256_plans_and_dropped_ids_stay_protected(tmp_path, monkeypatch):
+    monkeypatch.setattr("solidworks_mcp_pro.workflow.MAX_REQUESTS", 2)
+    backend = StallBackend()
+    app = await make_app(tmp_path, monkeypatch, backend)
+    def plan(index):
+        return {"request_id": f"p{index}", "dry_run": False, "steps": [{"tool": "new_part", "arguments": {}}]}
+    for index in range(5):
+        assert not (await app.call("pro_run_plan", plan(index))).isError
+    assert "p0" not in app.engine._requests
+    assert (await app.call("pro_run_plan", plan(0))).structuredContent["replayed"] is True
+    assert len(backend.calls) == 5
+
+
+async def test_plan_waiting_on_the_lock_stops_once_worker_stalls(tmp_path, monkeypatch):
+    backend = StallBackend("busy")
+    app = await make_app(tmp_path, monkeypatch, backend, "compact")
+    args = {"request_id": "w", "dry_run": False, "steps": [{"tool": "new_part", "arguments": {}}]}
+    lock = app.engine.execution_lock
+    await lock.acquire()
+    try:
+        async def flip():
+            await asyncio.sleep(0.2)
+            backend.state = "stalled"
+        flipper = asyncio.create_task(flip())
+        result = await asyncio.wait_for(app.call("pro_run_plan", args), timeout=3)
+        await flipper
+    finally:
+        lock.release()
+    data = result.structuredContent
+    assert data["code"] == "NATIVE_WORKER_STALLED" and data["worker"] == {"state": "stalled"}
+    assert data["request_key_released"] is True and backend.calls == []
+    backend.state = "idle"
+    assert not (await asyncio.wait_for(app.call("pro_run_plan", args), timeout=3)).isError
+    assert not lock.locked()
+
+
+async def test_busy_lease_is_reported_and_the_same_call_runs_later(tmp_path, monkeypatch):
+    backend = StallBackend()
+    app = await make_app(tmp_path, monkeypatch, backend, "compact")
+    color = {"document_path": "C:/m.sldprt", "assignments": [{"color_rgb": [1, 2, 3]}], "request_id": "b"}
+    plan = {"request_id": "b", "dry_run": False, "steps": [{"tool": "new_part", "arguments": {}}]}
+    with CadLease():
+        for name, args in (("pro_colorize", color), ("pro_run_plan", plan)):
+            data = (await app.call(name, args)).structuredContent
+            assert data["code"] == "CAD_BUSY" and data["hint"], name
+            assert data["retryable"] is True and data["mutation_started"] is False
+            assert data["request_key_released"] is True
+    assert backend.calls == [] and backend.color_calls == []
+    for name, args in (("pro_colorize", {**color, "assignments": [{"color_rgb": [9, 9, 9]}]}), ("pro_run_plan", plan)):
+        result = await app.call(name, args)
+        assert not result.isError and not result.structuredContent.get("replayed"), name
+
+
+async def test_compact_plan_reply_shows_the_measurement(tmp_path, monkeypatch):
+    app = await make_app(tmp_path, monkeypatch, StallBackend(), "compact")
+    data = (await app.call("pro_run_plan", {"request_id": "m", "dry_run": False, "steps": [
+        {"tool": "get_mass_properties", "arguments": {}}]})).structuredContent
+    assert data["step_results"][0]["result"]["mass_properties"]["volume_mm3"] == 1000
+    assert data["request_id"] == "m" and data["completed_steps"] == 1
+
+
+async def test_calls_without_an_operation_write_no_details_file(tmp_path, monkeypatch):
+    backend = StallBackend()
+    app = await make_app(tmp_path, monkeypatch, backend, "compact")
+    for index in range(5):
+        listed = await app.call("pro_operations", {})
+        dry = await app.call("pro_run_plan", {"request_id": f"d{index}", "steps": [
+            {"tool": "new_part", "arguments": {}}]})
+        assert not listed.isError and not dry.isError
+        assert "details_uri" not in listed.structuredContent and "details_uri" not in dry.structuredContent
+    assert not list(app.store.root.glob("*-details.json")) and not app.store.items
+    # A refused workflow has no operation id but keeps its full evidence.
+    backend.state = "stalled"
+    refused = await app.call("pro_diagnose", {"document_path": "C:/m.sldprt"})
+    assert refused.structuredContent["details_uri"] and refused.structuredContent["worker"] == {"state": "stalled"}
+
+
+async def test_details_dropped_from_the_index_are_published_again(tmp_path, monkeypatch):
+    app = await make_app(tmp_path, monkeypatch, StallBackend(), "compact")
+    first = (await app.call("pro_diagnose", {"document_path": "C:/m.sldprt"})).structuredContent
+    app.store.items.clear()
+    again = (await app.call("pro_operation", {"operation_id": first["operation_id"]})).structuredContent
+    assert again["details_path"] == first["details_path"]
+    assert again["details_uri"].rsplit("/", 1)[1] in app.store.items
+
+
+@pytest.mark.parametrize("kind", ["image", "details"])
+async def test_pro_result_reports_an_expired_operation(tmp_path, monkeypatch, kind):
+    first = await make_app(tmp_path, monkeypatch, StallBackend())
+    done = await first.call("pro_diagnose", {"document_path": "C:/m.sldprt"})
+    restarted = await make_app(tmp_path, monkeypatch, StallBackend())
+    data = (await restarted.call("pro_result", {
+        "operation_id": done.structuredContent["operation_id"], "kind": kind})).structuredContent
+    assert data["code"] == "OPERATION_EXPIRED" and data["status"] == "expired"
+    assert data["operation_status"] == "completed"
+
+
+async def run_serve(tmp_path, monkeypatch, state, release_after=None):
+    """serve() with a client that leaves while one call is still running."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "locks"))
+    backend = StallBackend(state)
+    backend.closed = False
+    backend.close = lambda: setattr(backend, "closed", True)
+    gate = asyncio.Event()
+    apps = []
+
+    class App(ProApplication):
+        async def initialize(self):
+            await super().initialize()
+            apps.append(self)
+
+    @asynccontextmanager
+    async def client_that_leaves():
+        async def hang():
+            await gate.wait()
+            return {"ok": True}
+        await apps[0].registry.run("stuck_tool", hang, wait_seconds=0)
+        if release_after is not None:
+            asyncio.get_running_loop().call_later(release_after, gate.set)
+        raise ConnectionError("client left")
+        yield
+
+    monkeypatch.setattr(server_module, "NativeBackend", lambda: backend)
+    monkeypatch.setattr(server_module, "ProApplication", App)
+    monkeypatch.setattr(server_module, "stdio_server", client_that_leaves)
+    with pytest.raises(ConnectionError):
+        await asyncio.wait_for(server_module.serve(tmp_path / "workspace"), timeout=8)
+    gate.set()
+    await apps[0].registry.drain()
+    return backend
+
+
+async def test_shutdown_leaves_a_stalled_worker_and_names_the_work(tmp_path, monkeypatch, capsys):
+    backend = await run_serve(tmp_path, monkeypatch, "stalled")
+    lines = capsys.readouterr().err.strip().splitlines()
+    assert len(lines) == 1 and "stuck_tool" in lines[0] and "op_" in lines[0]
+    assert backend.closed
+
+
+async def test_shutdown_waits_for_healthy_work(tmp_path, monkeypatch, capsys):
+    backend = await run_serve(tmp_path, monkeypatch, "busy", release_after=2.3)
+    assert capsys.readouterr().err == "" and backend.closed

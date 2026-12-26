@@ -1,8 +1,10 @@
 import copy
+import re
 
 import pytest
 
-from solidworks_mcp_pro.envelope import HINTS, normalize_failure
+from solidworks_mcp_pro.envelope import HINTS, PRE_MUTATION, RETRYABLE, normalize_failure
+from solidworks_mcp_pro.native.catalogue import contracts
 
 
 def test_success_is_unchanged():
@@ -201,6 +203,12 @@ HINT_CODES = [
     "VISUALIZE_RENDERER_BUSY",
     "CAD_POSTCONDITION_FAILED",
     "DRAWING_ISOMETRIC_UNAVAILABLE",
+    "CAD_BUSY",
+    "OUTPUT_REUSED",
+    "WORKER_CLOSED",
+    "UNSAVED_CHANGES_PRESENT",
+    "SOLIDWORKS_NOT_ATTACHABLE",
+    "RENDERER_BUSY",
 ]
 
 
@@ -212,3 +220,30 @@ def test_hint_exists_and_is_one_sentence(code):
     assert hint.isascii()
     assert hint.endswith(".")
     assert hint.count(". ") == 0
+
+
+@pytest.mark.parametrize("code", [
+    "CAD_BUSY", "OUTPUT_REUSED", "WORKER_CLOSED", "UNSAVED_CHANGES_PRESENT", "SOLIDWORKS_NOT_ATTACHABLE",
+    "VISUALIZE_RENDERER_BUSY", "RENDERER_BUSY",
+])
+def test_refusals_before_any_change_say_so(code):
+    assert code in PRE_MUTATION
+    out = normalize_failure({"ok": False, "code": code, "error": "x"})
+    assert out["mutation_started"] is False and out["hint"]
+    assert out["retryable"] is (code in {"CAD_BUSY", "VISUALIZE_RENDERER_BUSY", "RENDERER_BUSY"})
+    assert (code in RETRYABLE) is out["retryable"]
+
+
+def test_hints_name_only_real_tools_and_arguments():
+    named = {code: re.findall(r"`([^`]+)`", hint) for code, hint in HINTS.items()}
+    assert "get_status" in named["NOT_CONNECTED"]
+    assert "connect " not in HINTS["NOT_CONNECTED"]
+    assert {name for names in named.values() for name in names} <= set(contracts())
+    assert "allow_large=true" in HINTS["LARGE_FILE_OPT_IN_REQUIRED"]
+
+
+@pytest.mark.parametrize("code", ["OPERATION_EXPIRED", "OPERATION_RESULT_EXPIRED"])
+def test_expired_operations_are_never_advised_to_run_again(code):
+    hint = HINTS[code].lower()
+    assert "inspect the document" in hint and "new request_id" in hint
+    assert "again" not in hint

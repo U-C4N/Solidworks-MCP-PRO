@@ -1,10 +1,12 @@
 import asyncio
 import json
+import time
 
 import pytest
 
 from solidworks_mcp_pro.native.errors import CadError
-from solidworks_mcp_pro.operations import OperationRegistry
+from solidworks_mcp_pro.operations import OperationRegistry, _refused_unchanged
+from solidworks_mcp_pro.storage import ArtifactStore, CadBusyError, CadLease, exclusive_file
 
 
 def run(coro):
@@ -626,3 +628,175 @@ def test_unkeyed_refusal_is_not_marked_released():
         assert "request_key_released" not in result
 
     run(scenario())
+
+
+def test_busy_lease_is_a_retryable_refusal_that_frees_its_key():
+    assert (CadBusyError.code, CadBusyError.retryable, CadBusyError.mutation_started) == ("CAD_BUSY", True, False)
+
+    async def scenario():
+        async def busy():
+            raise CadBusyError("Another PRO process is using CAD.")
+
+        registry = OperationRegistry()
+        first = await registry.run("cad", busy, key="k")
+        assert first["error"]["code"] == "CAD_BUSY"
+        assert first["retryable"] is True and first["mutation_started"] is False
+        assert "outcome_may_be_indeterminate" not in first
+        assert first["request_key_released"] is True
+        second = await registry.run("cad", good, key="k")
+        assert second["ok"] is True and "replayed" not in second
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("extra, released", [
+    ({}, True),
+    ({"changes_may_remain": False}, True),
+    ({"changes_may_remain": True}, False),
+    ({"outcome_may_be_indeterminate": True}, False),
+    ({"partial_state_possible": True}, False),
+    ({"status": "indeterminate"}, False),
+    ({"mutation_started": None}, False),
+    ({"mutation_started": 0}, False),
+    ({"code": "CAD_POSTCONDITION_FAILED"}, False),
+    # A pre-mutation code stays sufficient on its own.
+    ({"code": "OUTPUT_EXISTS", "partial_state_possible": True}, True),
+])
+def test_refused_unchanged_accepts_any_code_without_a_trace_of_change(extra, released):
+    failure = {"ok": False, "code": "COMPONENT_NOT_UNIQUE", "mutation_started": False, **extra}
+    assert _refused_unchanged(failure) is released
+
+    async def scenario():
+        async def factory():
+            return dict(failure)
+
+        registry = OperationRegistry()
+        result = await registry.run("cad", factory, key="k")
+        assert result.get("request_key_released", False) is released
+        assert registry.holds_key("k") is not released
+
+    run(scenario())
+
+
+def test_exclusive_file_is_nonblocking_and_reusable(tmp_path):
+    path = tmp_path / "nested" / "x.lock"
+    with exclusive_file(path) as first:
+        assert first is True
+        started = time.monotonic()
+        with exclusive_file(path) as second:
+            assert second is False
+        assert time.monotonic() - started < 0.5
+        # A refused holder must not free the first one's lock.
+        with exclusive_file(path) as third:
+            assert third is False
+    with exclusive_file(path) as again:
+        assert again is True
+
+
+def test_cad_lease_still_excludes_a_second_holder(tmp_path):
+    with CadLease(tmp_path / "cad.lock"):
+        with pytest.raises(CadBusyError):
+            with CadLease(tmp_path / "cad.lock"):
+                pass
+    with CadLease(tmp_path / "cad.lock"):
+        pass
+
+
+async def finish_many(registry, prefix, count):
+    for index in range(count):
+        assert (await registry.run("cad", good, key=f"{prefix}{index}"))["ok"]
+
+
+@pytest.mark.parametrize("reader_bound", [4, 4096])
+def test_compaction_keeps_records_of_another_server(tmp_path, reader_bound):
+    journal = tmp_path / "ops.jsonl"
+
+    async def scenario():
+        a = OperationRegistry(journal_path=journal, max_tombstones=4)
+        b = OperationRegistry(journal_path=journal, max_tombstones=4)
+        await finish_many(a, "a", 3)
+        assert (await b.run("cad", good, key="kb"))["ok"]
+        await finish_many(a, "later", 20)
+        assert a.journal_error is None
+        assert len(journal.read_text(encoding="utf-8").splitlines()) < 20
+        third = OperationRegistry(journal_path=journal, max_tombstones=reader_bound)
+        replay = await third.run("cad", good, key="kb")
+        assert replay["error"]["code"] == "OPERATION_RESULT_EXPIRED"
+        assert replay["operation_status"] == "completed"
+        assert third.holds_key("later19")
+
+    run(scenario())
+
+
+def test_compaction_is_skipped_while_another_server_holds_the_journal_lock(tmp_path):
+    journal = tmp_path / "ops.jsonl"
+
+    async def scenario():
+        a = OperationRegistry(journal_path=journal, max_tombstones=4)
+        b = OperationRegistry(journal_path=journal, max_tombstones=4)
+        assert (await b.run("cad", good, key="kb"))["ok"]
+        with exclusive_file(tmp_path / "ops.jsonl.lock") as held:
+            assert held
+            await finish_many(a, "a", 15)
+            assert len(journal.read_text(encoding="utf-8").splitlines()) == 32
+        assert a.journal_error is None
+        everything = OperationRegistry(journal_path=journal)
+        assert everything.holds_key("kb") and all(everything.holds_key(f"a{i}") for i in range(15))
+        await finish_many(a, "next", 1)
+        assert len(journal.read_text(encoding="utf-8").splitlines()) < 16
+
+    run(scenario())
+
+
+def test_compaction_does_not_revert_a_record_another_server_finished(tmp_path):
+    journal = tmp_path / "ops.jsonl"
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def slow():
+            await gate.wait()
+            return {"ok": True}
+
+        b = OperationRegistry(journal_path=journal, max_tombstones=4)
+        started = await b.run("cad", slow, key="kb", wait_seconds=0)
+        a = OperationRegistry(journal_path=journal, max_tombstones=8)
+        gate.set()
+        await b.drain()
+        await finish_many(a, "a", 5)
+        a._compact_journal()
+        third = OperationRegistry(journal_path=journal)
+        assert (await third.poll(started["operation_id"]))["operation_status"] == "completed"
+
+    run(scenario())
+
+
+def test_bounded_drain_reports_whether_work_is_left():
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def factory():
+            await gate.wait()
+            return {"ok": True}
+
+        registry = OperationRegistry()
+        assert await registry.drain(timeout=0.05) is True
+        running = await registry.run("cad", factory, wait_seconds=0)
+        started = time.monotonic()
+        assert await registry.drain(timeout=0.05) is False
+        assert time.monotonic() - started < 1
+        assert (await registry.poll(running["operation_id"]))["status"] == "running"
+        gate.set()
+        assert await registry.drain(timeout=1) is True
+        assert await registry.drain() is True
+
+    run(scenario())
+
+
+def test_artifact_index_keeps_the_newest_512_and_deletes_no_file(tmp_path):
+    store = ArtifactStore(tmp_path)
+    path = tmp_path / "a.json"
+    path.write_text("{}", encoding="utf-8")
+    keys = [store.register(path, "application/json").rsplit("/", 1)[1] for _ in range(515)]
+    assert list(store.items) == keys[3:]
+    assert path.exists()

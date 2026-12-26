@@ -1,0 +1,1977 @@
+{
+ "get_status": {},
+ "new_part": {},
+ "add_box": {
+  "width_mm": {
+   "required": true
+  },
+  "height_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "BlockExtrude"
+  }
+ },
+ "add_extruded_profile": {
+  "points_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Extrude"
+  },
+  "corner_radii_mm": {
+   "required": false,
+   "default": null
+  },
+  "rotate_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "about_mm": {
+   "required": false,
+   "default": null
+  },
+  "draft_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "merge": {
+   "required": false,
+   "default": true
+  }
+ },
+ "add_extruded_spline": {
+  "points_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Spline"
+  }
+ },
+ "add_disc": {
+  "diameter_mm": {
+   "required": true
+  },
+  "thickness_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Disc"
+  },
+  "x_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "y_mm": {
+   "required": false,
+   "default": 0.0
+  }
+ },
+ "add_cylinder": {
+  "diameter_mm": {
+   "required": true
+  },
+  "height_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Revolve"
+  }
+ },
+ "add_cone": {
+  "bottom_diameter_mm": {
+   "required": true
+  },
+  "top_diameter_mm": {
+   "required": true
+  },
+  "height_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Revolve"
+  }
+ },
+ "add_revolved_profile": {
+  "profile_mm": {
+   "required": true
+  },
+  "angle_deg": {
+   "required": false,
+   "default": 360.0
+  },
+  "name": {
+   "required": false,
+   "default": "Revolve"
+  },
+  "corner_radii_mm": {
+   "required": false,
+   "default": null
+  },
+  "axis_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_swept_pipe": {
+  "path_mm": {
+   "required": true
+  },
+  "diameter_mm": {
+   "required": true
+  },
+  "bend_radius_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "name": {
+   "required": false,
+   "default": "Pipe"
+  },
+  "smooth": {
+   "required": false,
+   "default": false
+  }
+ },
+ "add_swept_profile": {
+  "profile_mm": {
+   "required": true
+  },
+  "path_mm": {
+   "required": true
+  },
+  "bend_radius_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "name": {
+   "required": false,
+   "default": "Sweep"
+  },
+  "corner_radii_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_lofted_solid": {
+  "profiles_mm": {
+   "required": true
+  },
+  "heights_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Loft"
+  }
+ },
+ "loft_sketches": {
+  "sketches": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Loft"
+  }
+ },
+ "cut_profile_through_plane": {
+  "points_mm": {
+   "required": true
+  },
+  "plane": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Cut"
+  },
+  "corner_radii_mm": {
+   "required": false,
+   "default": null
+  },
+  "keep_inside": {
+   "required": false,
+   "default": false
+  }
+ },
+ "add_plane": {
+  "base": {
+   "required": false,
+   "default": "front"
+  },
+  "offset_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "angle_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "about": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_extruded_profile_on_plane": {
+  "points_mm": {
+   "required": true
+  },
+  "plane": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": true
+  },
+  "reverse": {
+   "required": false,
+   "default": false
+  },
+  "name": {
+   "required": false,
+   "default": "Extrude"
+  },
+  "corner_radii_mm": {
+   "required": false,
+   "default": null
+  },
+  "draft_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "merge": {
+   "required": false,
+   "default": true
+  }
+ },
+ "list_bodies": {},
+ "combine_bodies": {
+  "operation": {
+   "required": true
+  },
+  "main": {
+   "required": true
+  },
+  "tools": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Combine"
+  }
+ },
+ "split_body": {
+  "plane": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Split"
+  }
+ },
+ "add_thread": {
+  "size": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "length_mm": {
+   "required": true
+  },
+  "internal": {
+   "required": false,
+   "default": false
+  },
+  "name": {
+   "required": false,
+   "default": "Thread"
+  }
+ },
+ "add_rib": {
+  "start_mm": {
+   "required": true
+  },
+  "end_mm": {
+   "required": true
+  },
+  "toward_mm": {
+   "required": true
+  },
+  "thickness_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Rib"
+  }
+ },
+ "add_hole": {
+  "diameter_mm": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Hole"
+  }
+ },
+ "add_counterbore_hole": {
+  "clearance_diameter_mm": {
+   "required": true
+  },
+  "cbore_diameter_mm": {
+   "required": true
+  },
+  "cbore_depth_mm": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Counterbore"
+  }
+ },
+ "add_hole_on_face": {
+  "diameter_mm": {
+   "required": true
+  },
+  "face": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Hole"
+  },
+  "from_edges": {
+   "required": false,
+   "default": false
+  }
+ },
+ "add_hole_wizard": {
+  "kind": {
+   "required": true
+  },
+  "size": {
+   "required": true
+  },
+  "face": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "fit": {
+   "required": false,
+   "default": "normal"
+  },
+  "thread": {
+   "required": false,
+   "default": "cosmetic"
+  },
+  "name": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_boss_on_face": {
+  "diameter_mm": {
+   "required": true
+  },
+  "face": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "height_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Boss"
+  },
+  "from_edges": {
+   "required": false,
+   "default": false
+  }
+ },
+ "add_extruded_profile_on_face": {
+  "points_mm": {
+   "required": true
+  },
+  "face": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Boss"
+  },
+  "corner_radii_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_text_on_face": {
+  "text": {
+   "required": true
+  },
+  "face": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "height_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": true
+  },
+  "emboss": {
+   "required": false,
+   "default": false
+  },
+  "font": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Text"
+  }
+ },
+ "cut_profile": {
+  "points_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Cut"
+  },
+  "corner_radii_mm": {
+   "required": false,
+   "default": null
+  },
+  "rotate_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "about_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "cut_profile_on_face": {
+  "points_mm": {
+   "required": true
+  },
+  "face": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Cut"
+  },
+  "corner_radii_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "cut_offset_pocket": {
+  "face": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "rim_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Pocket"
+  }
+ },
+ "cut_slot": {
+  "length_mm": {
+   "required": true
+  },
+  "width_mm": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "angle_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Slot"
+  }
+ },
+ "add_extruded_slot": {
+  "start_mm": {
+   "required": true
+  },
+  "end_mm": {
+   "required": true
+  },
+  "width_mm": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "Slot"
+  }
+ },
+ "extrude_sketch": {
+  "sketch": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "reverse": {
+   "required": false,
+   "default": false
+  },
+  "name": {
+   "required": false,
+   "default": "Extrude"
+  },
+  "up_to": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_sketch": {
+  "plane": {
+   "required": true
+  },
+  "start_mm": {
+   "required": true
+  },
+  "segments": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": null
+  }
+ },
+ "cut_sketch": {
+  "sketch": {
+   "required": true
+  },
+  "depth_mm": {
+   "required": false,
+   "default": null
+  },
+  "reverse": {
+   "required": false,
+   "default": false
+  },
+  "name": {
+   "required": false,
+   "default": "Cut"
+  }
+ },
+ "add_fillet": {
+  "radius_mm": {
+   "required": true
+  },
+  "edges": {
+   "required": false,
+   "default": "all"
+  },
+  "name": {
+   "required": false,
+   "default": "Fillet"
+  },
+  "radii_at_mm": {
+   "required": false,
+   "default": null
+  },
+  "skip_shorter_mm": {
+   "required": false,
+   "default": null
+  },
+  "tangent_propagation": {
+   "required": false,
+   "default": false
+  }
+ },
+ "add_full_round": {
+  "face": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "name": {
+   "required": false,
+   "default": "FullRound"
+  }
+ },
+ "add_chamfer": {
+  "distance_mm": {
+   "required": true
+  },
+  "edges": {
+   "required": false,
+   "default": "all"
+  },
+  "name": {
+   "required": false,
+   "default": "Chamfer"
+  },
+  "angle_deg": {
+   "required": false,
+   "default": 45.0
+  },
+  "from_face": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_linear_pattern": {
+  "count": {
+   "required": true
+  },
+  "spacing_mm": {
+   "required": true
+  },
+  "direction": {
+   "required": false,
+   "default": "+x"
+  },
+  "feature_name": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_circular_pattern": {
+  "count": {
+   "required": true
+  },
+  "center_x_mm": {
+   "required": true
+  },
+  "center_y_mm": {
+   "required": true
+  },
+  "feature_name": {
+   "required": false,
+   "default": null
+  }
+ },
+ "add_mirror": {
+  "plane": {
+   "required": true
+  },
+  "offset_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "features": {
+   "required": false,
+   "default": null
+  },
+  "name": {
+   "required": false,
+   "default": "Mirror"
+  }
+ },
+ "add_shell": {
+  "thickness_mm": {
+   "required": true
+  },
+  "open_face": {
+   "required": false,
+   "default": "+z"
+  }
+ },
+ "set_dimension": {
+  "dimension_name": {
+   "required": true
+  },
+  "value_mm": {
+   "required": true
+  }
+ },
+ "slice_mesh": {
+  "path": {
+   "required": true
+  },
+  "axis": {
+   "required": true
+  },
+  "heights_mm": {
+   "required": true
+  },
+  "frame": {
+   "required": false,
+   "default": "object"
+  }
+ },
+ "compare_with_mesh": {
+  "path": {
+   "required": true
+  },
+  "axis": {
+   "required": true
+  },
+  "heights_mm": {
+   "required": true
+  },
+  "frame": {
+   "required": false,
+   "default": "object"
+  },
+  "offset_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "list_dimensions": {
+  "contains": {
+   "required": false,
+   "default": null
+  }
+ },
+ "read_sketch": {
+  "name": {
+   "required": true
+  }
+ },
+ "list_features": {},
+ "delete_feature": {
+  "name": {
+   "required": true
+  },
+  "with_children": {
+   "required": false,
+   "default": false
+  },
+  "with_equations": {
+   "required": false,
+   "default": false
+  },
+  "dry_run": {
+   "required": false,
+   "default": false
+  }
+ },
+ "suppress_feature": {
+  "name": {
+   "required": true
+  },
+  "suppress": {
+   "required": false,
+   "default": true
+  }
+ },
+ "reorder_feature": {
+  "name": {
+   "required": true
+  },
+  "before": {
+   "required": true
+  }
+ },
+ "set_appearance": {
+  "rgb": {
+   "required": false,
+   "default": null
+  },
+  "transparency": {
+   "required": false,
+   "default": null
+  },
+  "component": {
+   "required": false,
+   "default": null
+  }
+ },
+ "set_material": {
+  "name": {
+   "required": true
+  },
+  "database": {
+   "required": false,
+   "default": ""
+  },
+  "density_kg_m3": {
+   "required": false,
+   "default": null
+  }
+ },
+ "set_equation": {
+  "equation": {
+   "required": true
+  }
+ },
+ "set_equations": {
+  "equations": {
+   "required": true
+  }
+ },
+ "list_equations": {},
+ "delete_equation": {
+  "equation": {
+   "required": true
+  }
+ },
+ "list_documents": {},
+ "activate_document": {
+  "title": {
+   "required": true
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  }
+ },
+ "delete_mate": {
+  "name": {
+   "required": true
+  }
+ },
+ "suppress_mate": {
+  "name": {
+   "required": true
+  },
+  "suppress": {
+   "required": false,
+   "default": true
+  }
+ },
+ "delete_component": {
+  "component": {
+   "required": true
+  }
+ },
+ "rebuild": {
+  "top_only": {
+   "required": false,
+   "default": false
+  }
+ },
+ "get_mass_properties": {},
+ "get_bounding_box": {},
+ "list_faces": {
+  "component": {
+   "required": false,
+   "default": null
+  }
+ },
+ "list_edges": {
+  "face": {
+   "required": false,
+   "default": null
+  },
+  "feature": {
+   "required": false,
+   "default": null
+  },
+  "within_mm": {
+   "required": false,
+   "default": null
+  },
+  "min_length_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "check_printability": {
+  "up": {
+   "required": false,
+   "default": "+z"
+  },
+  "overhang_deg": {
+   "required": false,
+   "default": 45.0
+  },
+  "min_wall_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "export": {
+  "path": {
+   "required": true
+  },
+  "file_format": {
+   "required": false,
+   "default": null
+  },
+  "quality": {
+   "required": false,
+   "default": "fine"
+  },
+  "deviation_mm": {
+   "required": false,
+   "default": null
+  },
+  "angle_deg": {
+   "required": false,
+   "default": null
+  },
+  "per_component": {
+   "required": false,
+   "default": false
+  },
+  "overwrite": {
+   "required": false,
+   "default": false
+  }
+ },
+ "screenshot": {
+  "path": {
+   "required": true
+  },
+  "view": {
+   "required": false,
+   "default": "iso"
+  },
+  "zoom_mm": {
+   "required": false,
+   "default": null
+  },
+  "show_planes": {
+   "required": false,
+   "default": false
+  },
+  "from_dir": {
+   "required": false,
+   "default": null
+  },
+  "overwrite": {
+   "required": false,
+   "default": false
+  }
+ },
+ "make_drawing": {
+  "path": {
+   "required": true
+  },
+  "overwrite": {
+   "required": false,
+   "default": false
+  }
+ },
+ "close_part": {
+  "save": {
+   "required": false,
+   "default": false
+  }
+ },
+ "save_part": {
+  "path": {
+   "required": true
+  },
+  "overwrite": {
+   "required": false,
+   "default": false
+  }
+ },
+ "open_part": {
+  "path": {
+   "required": true
+  },
+  "allow_large": {
+   "required": false,
+   "default": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  }
+ },
+ "new_assembly": {},
+ "open_assembly": {
+  "path": {
+   "required": true
+  },
+  "allow_large": {
+   "required": false,
+   "default": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  }
+ },
+ "save_assembly": {
+  "path": {
+   "required": true
+  },
+  "overwrite": {
+   "required": false,
+   "default": false
+  }
+ },
+ "insert_component": {
+  "path": {
+   "required": true
+  },
+  "x_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "y_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "z_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "fixed": {
+   "required": false,
+   "default": null
+  }
+ },
+ "list_components": {},
+ "replace_component": {
+  "name": {
+   "required": true
+  },
+  "path": {
+   "required": true
+  },
+  "reattach_mates": {
+   "required": false,
+   "default": true
+  }
+ },
+ "set_component_transform": {
+  "name": {
+   "required": true
+  },
+  "x_mm": {
+   "required": true
+  },
+  "y_mm": {
+   "required": true
+  },
+  "z_mm": {
+   "required": true
+  },
+  "rx_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "ry_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "rz_deg": {
+   "required": false,
+   "default": 0.0
+  }
+ },
+ "add_mate": {
+  "comp_a": {
+   "required": true
+  },
+  "face_a": {
+   "required": true
+  },
+  "comp_b": {
+   "required": true
+  },
+  "face_b": {
+   "required": true
+  },
+  "mate_type": {
+   "required": false,
+   "default": "coincident"
+  },
+  "distance_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "angle_deg": {
+   "required": false,
+   "default": 0.0
+  },
+  "flip": {
+   "required": false,
+   "default": false
+  }
+ },
+ "check_interference": {},
+ "measure_distance": {
+  "component_a": {
+   "required": true
+  },
+  "component_b": {
+   "required": false,
+   "default": null
+  },
+  "point_mm": {
+   "required": false,
+   "default": null
+  },
+  "axis_mm": {
+   "required": false,
+   "default": null
+  }
+ },
+ "check_motion": {
+  "dimension_name": {
+   "required": true
+  },
+  "values": {
+   "required": true
+  },
+  "distances": {
+   "required": false,
+   "default": null
+  }
+ },
+ "swept_region": {
+  "component": {
+   "required": true
+  },
+  "dimension": {
+   "required": true
+  },
+  "values": {
+   "required": true
+  },
+  "heights_mm": {
+   "required": true
+  },
+  "axis": {
+   "required": false,
+   "default": "z"
+  },
+  "margin_mm": {
+   "required": false,
+   "default": 0.0
+  },
+  "tolerance_mm": {
+   "required": false,
+   "default": 0.2
+  },
+  "frame": {
+   "required": false,
+   "default": null
+  }
+ },
+ "get_assembly_bounding_box": {},
+ "pro_capabilities": {},
+ "pro_run_plan": {
+  "steps": {
+   "required": true
+  },
+  "request_id": {
+   "required": true
+  },
+  "dry_run": {
+   "required": false,
+   "default": true
+  }
+ },
+ "pro_operations": {},
+ "pro_operation": {
+  "operation_id": {
+   "required": true
+  },
+  "wait_seconds": {
+   "required": false,
+   "default": 0
+  },
+  "result_view": {
+   "required": false,
+   "enum": [
+    "summary",
+    "full"
+   ]
+  },
+  "include_images": {
+   "required": false
+  }
+ },
+ "pro_audit_tail": {
+  "limit": {
+   "required": false,
+   "default": 20
+  }
+ },
+ "pro_inspect_stl": {
+  "path": {
+   "required": true
+  }
+ },
+ "pro_preview_stl": {
+  "path": {
+   "required": true
+  },
+  "format": {
+   "required": false,
+   "default": "html",
+   "enum": [
+    "html",
+    "svg"
+   ]
+  },
+  "title": {
+   "required": false
+  }
+ },
+ "pro_preview_model": {
+  "title": {
+   "required": false
+  }
+ },
+ "pro_capture_view": {
+  "view": {
+   "required": false,
+   "default": "iso",
+   "enum": [
+    "iso",
+    "front",
+    "back",
+    "left",
+    "right",
+    "top",
+    "bottom"
+   ]
+  }
+ },
+ "pro_verify_volume": {
+  "expected_mm3": {
+   "required": true
+  },
+  "relative_tolerance": {
+   "required": false,
+   "default": 0.001
+  }
+ },
+ "pro_visualize_status": {
+  "load_if_missing": {
+   "required": false,
+   "default": false
+  }
+ },
+ "pro_visualize_render": {
+  "request_id": {
+   "required": true
+  },
+  "width": {
+   "required": false,
+   "default": 1280
+  },
+  "height": {
+   "required": false,
+   "default": 720
+  },
+  "passes": {
+   "required": false,
+   "default": 250
+  },
+  "denoiser": {
+   "required": false,
+   "default": false
+  },
+  "image_format": {
+   "required": false,
+   "default": "png",
+   "enum": [
+    "png",
+    "jpeg"
+   ]
+  }
+ },
+ "pro_visualize_export": {
+  "grouping": {
+   "required": false,
+   "default": "part",
+   "enum": [
+    "appearance",
+    "part",
+    "none"
+   ]
+  }
+ },
+ "pro_visualize_render_project": {
+  "request_id": {
+   "required": true
+  },
+  "project_path": {
+   "required": true
+  },
+  "reference_project_path": {
+   "required": false
+  },
+  "camera_position_mm": {
+   "required": false
+  },
+  "camera_target_mm": {
+   "required": false
+  },
+  "vertical_fov_deg": {
+   "required": false
+  },
+  "ground_reflections": {
+   "required": false,
+   "default": false
+  },
+  "ground_shadows": {
+   "required": false,
+   "default": true
+  },
+  "width": {
+   "required": false,
+   "default": 1920
+  },
+  "height": {
+   "required": false,
+   "default": 1080
+  },
+  "passes": {
+   "required": false,
+   "default": 32
+  },
+  "denoiser": {
+   "required": false,
+   "default": true
+  }
+ },
+ "pro_visualize_open_project": {
+  "path": {
+   "required": true
+  }
+ },
+ "pro_visualize_appearances": {
+  "document_path": {
+   "required": true
+  },
+  "dry_run": {
+   "required": false,
+   "default": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  },
+  "assignments": {
+   "required": true
+  }
+ },
+ "pro_visualize_scene": {
+  "document_path": {
+   "required": true
+  },
+  "scene_path": {
+   "required": false
+  },
+  "hdri_path": {
+   "required": false
+  },
+  "environment_rotation_deg": {
+   "required": false
+  },
+  "background_type": {
+   "required": false,
+   "enum": [
+    "environment",
+    "plain",
+    "gradient"
+   ]
+  },
+  "background_top_rgb": {
+   "required": false
+  },
+  "background_bottom_rgb": {
+   "required": false
+  },
+  "floor_shadows": {
+   "required": false
+  },
+  "floor_reflections": {
+   "required": false
+  },
+  "disable_light_names": {
+   "required": false
+  },
+  "disable_light_ids": {
+   "required": false
+  },
+  "dry_run": {
+   "required": false,
+   "default": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  }
+ },
+ "pro_visualize_camera": {
+  "document_path": {
+   "required": true
+  },
+  "action": {
+   "required": false,
+   "default": "inspect",
+   "enum": [
+    "inspect",
+    "apply"
+   ]
+  },
+  "view": {
+   "required": false,
+   "default": "isometric",
+   "enum": [
+    "current",
+    "front",
+    "back",
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "isometric",
+    "dimetric",
+    "trimetric",
+    "custom"
+   ]
+  },
+  "from_direction": {
+   "required": false
+  },
+  "up_direction": {
+   "required": false
+  },
+  "fit": {
+   "required": false,
+   "default": true
+  },
+  "zoom_factor": {
+   "required": false,
+   "default": 1
+  },
+  "perspective": {
+   "required": false,
+   "default": false
+  },
+  "object_sizes_away": {
+   "required": false,
+   "default": 3
+  }
+ },
+ "pro_assembly_configurations": {
+  "document_path": {
+   "required": true
+  }
+ },
+ "pro_visualize_named_camera": {
+  "document_path": {
+   "required": true
+  },
+  "action": {
+   "required": false,
+   "default": "inspect",
+   "enum": [
+    "inspect",
+    "apply",
+    "deactivate",
+    "delete"
+   ]
+  },
+  "name": {
+   "required": false,
+   "default": "MCP_Video"
+  },
+  "position_mm": {
+   "required": false
+  },
+  "target_mm": {
+   "required": false
+  },
+  "roll_deg": {
+   "required": false,
+   "default": 0
+  },
+  "activate": {
+   "required": false,
+   "default": true
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  }
+ },
+ "pro_sheet_bend": {
+  "document_path": {
+   "required": true
+  },
+  "angle_deg": {
+   "required": true
+  },
+  "bottom_offset_mm": {
+   "required": false,
+   "default": 0
+  },
+  "configuration": {
+   "required": false,
+   "default": "MCP_Bend"
+  },
+  "feature_name": {
+   "required": false,
+   "default": "MCP_BendBody"
+  },
+  "suppress_features": {
+   "required": true
+  },
+  "length_mm": {
+   "required": false,
+   "default": 90
+  },
+  "depth_mm": {
+   "required": false,
+   "default": 80
+  },
+  "thickness_mm": {
+   "required": false,
+   "default": 1.5
+  },
+  "flat_mm": {
+   "required": false,
+   "default": 36
+  },
+  "inner_radius_mm": {
+   "required": false,
+   "default": 2
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  }
+ },
+ "pro_assembly_visibility": {
+  "document_path": {
+   "required": true
+  },
+  "dry_run": {
+   "required": false,
+   "default": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  },
+  "components": {
+   "required": true
+  }
+ },
+ "pro_assembly_configure": {
+  "document_path": {
+   "required": true
+  },
+  "configuration": {
+   "required": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  },
+  "components": {
+   "required": false
+  }
+ },
+ "pro_assembly_clone": {
+  "document_path": {
+   "required": true
+  },
+  "output_directory": {
+   "required": true
+  },
+  "prefix": {
+   "required": false,
+   "default": "Animation_"
+  }
+ },
+ "pro_assembly_pose": {
+  "document_path": {
+   "required": true
+  },
+  "dry_run": {
+   "required": false,
+   "default": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  },
+  "transforms": {
+   "required": true
+  }
+ },
+ "pro_diagnose": {
+  "document_path": {
+   "required": true
+  },
+  "deep": {
+   "required": false,
+   "default": false
+  },
+  "result_view": {
+   "required": false,
+   "enum": [
+    "summary",
+    "full"
+   ]
+  }
+ },
+ "pro_repair": {
+  "action": {
+   "required": false,
+   "default": "plan",
+   "enum": [
+    "plan",
+    "apply"
+   ]
+  },
+  "document_path": {
+   "required": false
+  },
+  "plan_id": {
+   "required": false
+  },
+  "actions": {
+   "required": false
+  },
+  "components": {
+   "required": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  },
+  "result_view": {
+   "required": false,
+   "enum": [
+    "summary",
+    "full"
+   ]
+  }
+ },
+ "pro_colorize": {
+  "document_path": {
+   "required": true
+  },
+  "assignments": {
+   "required": true
+  },
+  "request_id": {
+   "required": true
+  },
+  "dry_run": {
+   "required": false,
+   "default": false
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  },
+  "result_view": {
+   "required": false,
+   "enum": [
+    "summary",
+    "full"
+   ]
+  }
+ },
+ "pro_render_job": {
+  "document_path": {
+   "required": true
+  },
+  "request_id": {
+   "required": true
+  },
+  "mode": {
+   "required": false,
+   "default": "normal",
+   "enum": [
+    "normal",
+    "exploded"
+   ]
+  },
+  "transforms": {
+   "required": false
+  },
+  "assignments": {
+   "required": false
+  },
+  "view": {
+   "required": false,
+   "default": "isometric",
+   "enum": [
+    "current",
+    "front",
+    "back",
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "isometric",
+    "dimetric",
+    "trimetric"
+   ]
+  },
+  "quality": {
+   "required": false,
+   "default": "standard",
+   "enum": [
+    "standard",
+    "4k"
+   ]
+  },
+  "width": {
+   "required": false
+  },
+  "height": {
+   "required": false
+  },
+  "passes": {
+   "required": false
+  },
+  "denoiser": {
+   "required": false,
+   "default": true
+  },
+  "allow_edit": {
+   "required": false,
+   "default": false
+  },
+  "result_view": {
+   "required": false,
+   "enum": [
+    "summary",
+    "full"
+   ]
+  }
+ },
+ "pro_result": {
+  "operation_id": {
+   "required": true
+  },
+  "kind": {
+   "required": false,
+   "default": "details",
+   "enum": [
+    "details",
+    "image"
+   ]
+  },
+  "artifact_id": {
+   "required": false
+  }
+ },
+ "pro_tool_help": {
+  "tool": {
+   "required": false
+  }
+ },
+ "pro_connection_doctor": {
+  "include_client_configs": {
+   "required": false,
+   "default": false
+  }
+ },
+ "pro_validate_design": {
+  "document_path": {
+   "required": true
+  },
+  "assertions": {
+   "required": true
+  },
+  "result_view": {
+   "required": false,
+   "enum": [
+    "summary",
+    "full"
+   ]
+  }
+ },
+ "pro_variant_study": {
+  "document_path": {
+   "required": true
+  },
+  "request_id": {
+   "required": true
+  },
+  "parameters": {
+   "required": true
+  },
+  "assertions": {
+   "required": false
+  },
+  "dry_run": {
+   "required": false,
+   "default": true
+  },
+  "result_view": {
+   "required": false,
+   "enum": [
+    "summary",
+    "full"
+   ]
+  }
+ },
+ "pro_shot_pack": {
+  "document_path": {
+   "required": true
+  },
+  "request_id": {
+   "required": true
+  },
+  "shots": {
+   "required": true
+  },
+  "render_route": {
+   "required": false,
+   "default": "addin",
+   "enum": [
+    "addin",
+    "project"
+   ]
+  },
+  "passes": {
+   "required": false,
+   "default": 100
+  },
+  "denoiser": {
+   "required": false,
+   "default": true
+  },
+  "result_view": {
+   "required": false,
+   "enum": [
+    "summary",
+    "full"
+   ]
+  }
+ }
+}
