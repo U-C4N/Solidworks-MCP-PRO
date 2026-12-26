@@ -1302,6 +1302,10 @@
           }
         ],
         "default": null
+      },
+      "tangent_propagation": {
+        "default": true,
+        "type": "boolean"
       }
     },
     "required": [
@@ -1544,6 +1548,10 @@
       },
       "dry_run": {
         "default": false,
+        "type": "boolean"
+      },
+      "with_absorbed": {
+        "default": true,
         "type": "boolean"
       }
     },

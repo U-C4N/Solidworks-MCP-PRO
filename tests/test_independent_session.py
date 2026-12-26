@@ -975,3 +975,17 @@ def test_without_a_solidworks_process_the_advice_is_to_start_it(monkeypatch):
     assert session.invoke("list_features", {})["code"] == "NOT_CONNECTED"
     status = session.invoke("get_status", {})
     assert status["ok"] is True and status["connected"] is False
+
+
+def test_feature_result_creates_one_mass_property(cad):
+    session, model, _ = cad
+    made = []
+
+    def create():
+        made.append(1)
+        return SimpleNamespace(UseSystemUnits=False, Volume=1e-6, Density=1000., Mass=.001,
+                               CenterOfMass=[0., 0., 0.], SurfaceArea=.0006)
+
+    model.Extension.CreateMassProperty = create
+    result = session.feature_result(model.features[0])
+    assert result["mass_properties"]["surface_area_mm2"] == pytest.approx(600) and len(made) == 1

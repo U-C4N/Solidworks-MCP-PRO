@@ -39,6 +39,7 @@ class Feature:
         self.dimension, self.specific, self.children = dimension, specific, []
         self.suppressed = False
         self.error, self.warning = 0, False
+        self.absorbed, self.owner = [], None
 
     def GetTypeName2(self):
         return self.kind
@@ -48,7 +49,15 @@ class Feature:
         return self.model.features[index + 1] if index + 1 < len(self.model.features) else None
 
     def GetFirstSubFeature(self):
-        return None
+        return self.absorbed[0] if self.absorbed else None
+
+    def GetNextSubFeature(self):
+        siblings = self.owner.absorbed
+        index = siblings.index(self) + 1
+        return siblings[index] if index < len(siblings) else None
+
+    def GetFaceCount(self):
+        return 1
 
     def GetErrorCode2(self):
         return self.error, self.warning
@@ -83,8 +92,8 @@ class Edge:
         self.center, self.diameter = center, diameter
         self.adjacent = []
 
-    def GetLength(self):
-        return math.dist(self.start.GetPoint(), self.end.GetPoint())
+    def GetCurveParams3(self):
+        return SimpleNamespace(UMinValue=0., UMaxValue=1.)
 
     def GetStartVertex(self):
         return self.start
@@ -93,7 +102,8 @@ class Edge:
         return self.end
 
     def GetCurve(self):
-        return SimpleNamespace(IsCircle=lambda: self.center is not None,
+        length = math.dist(self.start.GetPoint(), self.end.GetPoint())
+        return SimpleNamespace(IsCircle=lambda: self.center is not None, GetLength3=lambda low, high: length * (high - low),
                                CircleParams=[*(self.center or (0, 0, 0)), 0, 0, 1, self.diameter / 2])
 
     def GetTwoAdjacentFaces2(self):
@@ -233,6 +243,7 @@ class Model:
         self.density = 1000
         self.stamp = 42
         self.delete_refused = False
+        self.delete_flags = []
         self.shell_refused = False
         self.configuration_count = 1
         self.material_configurations = []
@@ -260,6 +271,7 @@ class Model:
         return self.equations
 
     def delete_selected(self, flags):
+        self.delete_flags.append(flags)
         if self.delete_refused:
             return False
         for entity, _ in self.selection:
@@ -849,3 +861,176 @@ def test_read_sketch_transforms_local_points_to_model_millimetres(session):
 def test_read_sketch_does_not_adopt_non_sketch_feature(session):
     with pytest.raises(CadError, match="sketch"):
         f.read_sketch(session, "Boss")
+
+
+def test_skip_shorter_uses_the_native_curve_length(session):
+    short, long = Edge(end=(.004, 0, 0)), Edge(end=(.006, 0, 0))
+    session.edge_list = [short, long]
+    assert f.add_fillet(session, 1, skip_shorter_mm=5)["edge_count"] == 1
+    assert session.model.selection == [(long, 1)]
+    with pytest.raises(CadError) as caught:
+        f.add_fillet(session, 1, skip_shorter_mm=7)
+    assert caught.value.code == "NO_EDGES"
+
+
+@pytest.mark.parametrize("size,diameter,internal", [
+    ("M3x0.5", 2.5, True), ("M4x0.7", 3.3, True), ("M5x0.8", 4.2, True), ("M6x1.0", 5.0, True),
+    ("M8x1.25", 6.8, True), ("M10x1.5", 8.5, True), ("M12x1.75", 10.2, True),
+    ("M6x1.0", 6.0, False), ("M6x1.0", 5.75, False)])
+def test_thread_accepts_standard_start_diameters(session, size, diameter, internal):
+    session.model.bodies[0].edges = [Edge(center=(0, 0, 0), diameter=diameter / 1000)]
+    session.model.bodies[1].edges = []
+    result = f.add_thread(session, size, 0, 0, 0, 10, internal=internal)
+    assert result["start_diameter_mm"] == pytest.approx(diameter)
+
+
+@pytest.mark.parametrize("diameter,internal", [(4.5, True), (6.0, True), (5.6, False), (6.1, False)])
+def test_thread_refuses_other_start_diameters(session, diameter, internal):
+    session.model.bodies[0].edges = [Edge(center=(0, 0, 0), diameter=diameter / 1000)]
+    session.model.bodies[1].edges = []
+    with pytest.raises(CadError) as caught:
+        f.add_thread(session, "M6x1.0", 0, 0, 0, 10, internal=internal)
+    assert caught.value.code == "THREAD_EDGE_NOT_UNIQUE"
+
+
+class ChamferFace(Face):
+    """A 20 x 10 mm face whose area follows the chamfers in the tree."""
+    lost = 0.
+
+    def GetSurface(self):
+        return SimpleNamespace(IsPlane=lambda: self.planar, PlaneParams=[*self.Normal, *self.center])
+
+    def GetArea(self):
+        return 2e-4 - self.lost
+
+
+def chamfer_bench(session, losses, *, planar=True):
+    """losses: area in m2 that from_face loses with (unflipped, flipped) options."""
+    edge = Edge(end=(.02, 0, 0))
+    face = ChamferFace([0, 0, 1], [.01, .005, .01], planar)
+    other = ChamferFace([0, 0, 1], [.01, .005, 0])  # parallel, not coplanar
+    face.edges = [edge]
+    session.face, session.edge_list = face, [edge]
+    session.model.bodies = [SimpleNamespace(GetFaces=lambda: [face, other])]
+    manager, selections = session.model.FeatureManager, []
+    original = manager.InsertFeatureChamfer
+
+    def insert(*args):
+        selections.append(session.model.selection[:])
+        face.lost = losses[args[0] & 1]
+        return original(*args)
+
+    manager.InsertFeatureChamfer = insert
+    return edge, manager.chamfers, selections
+
+
+def test_chamfer_selects_only_the_edges_and_reports_the_faces(session):
+    edge, calls, selections = chamfer_bench(session, (0, 0))
+    result = f.add_chamfer(session, 1, from_face="+z")
+    assert selections == [[(edge, 0)]] and [args[0] for args in calls] == [4]
+    assert result["faces_created"] == 1 and result["edge_count"] == 1
+
+
+def test_chamfer_tangent_propagation_can_be_switched_off(session):
+    f.add_chamfer(session, 1, tangent_propagation=False)
+    assert session.model.FeatureManager.chamfers[-1][0] == 0
+    with pytest.raises(CadError):
+        f.add_chamfer(session, 1, tangent_propagation="no")
+
+
+RIGHT, WRONG = .001 * .02, .001 * math.tan(math.radians(30)) * .02
+
+
+def test_chamfer_on_the_right_side_is_kept(session):
+    _, calls, _ = chamfer_bench(session, (RIGHT, WRONG))
+    result = f.add_chamfer(session, 1, angle_deg=30, from_face="+z")
+    assert len(calls) == 1 and result["direction_verified"] is True and not session.model.delete_flags
+
+
+def test_chamfer_on_the_wrong_side_is_made_again_flipped(session):
+    edge, calls, selections = chamfer_bench(session, (WRONG, RIGHT))
+    result = f.add_chamfer(session, 1, angle_deg=30, from_face="+z")
+    assert [args[0] for args in calls] == [4, 5] and result["direction_verified"] is True
+    assert selections == [[(edge, 0)]] * 2
+    assert [item.Name for item in session.model.features] == ["Boss", "Hole", "Chamfer"]
+
+
+def test_flipped_chamfer_reacquires_edges_by_persistent_reference(session):
+    edge, _, selections = chamfer_bench(session, (WRONG, RIGHT))
+    fresh = Edge()
+    session.model.Extension.GetPersistReference3 = lambda entity: bytes([1]) if entity is edge else None
+    session.model.Extension.GetObjectByPersistReference3 = lambda data: (fresh, 0) if data == bytes([1]) else None
+    f.add_chamfer(session, 1, angle_deg=30, from_face="+z")
+    assert selections == [[(edge, 0)], [(fresh, 0)]]
+
+
+def test_chamfer_that_stays_on_the_wrong_side_is_refused(session):
+    _, calls, _ = chamfer_bench(session, (WRONG, WRONG))
+    with pytest.raises(CadError) as caught:
+        f.add_chamfer(session, 1, angle_deg=30, from_face="+z")
+    assert caught.value.code == "CHAMFER_DIRECTION_UNVERIFIED" and len(calls) == 2
+
+
+@pytest.mark.parametrize("angle,planar", [(42, True), (48, True), (30, False)])
+def test_chamfer_direction_that_cannot_be_measured_is_said(session, angle, planar):
+    _, calls, _ = chamfer_bench(session, (WRONG, WRONG), planar=planar)
+    result = f.add_chamfer(session, 1, angle_deg=angle, from_face="+z")
+    assert len(calls) == 1 and result["direction_verified"] is False
+
+
+def test_propagated_chamfer_longer_than_its_edges_is_not_flipped_blindly(session):
+    _, calls, _ = chamfer_bench(session, (RIGHT * 4, WRONG * 4))
+    result = f.add_chamfer(session, 1, angle_deg=60, from_face="+z")
+    assert len(calls) == 1 and result["direction_verified"] is False
+
+
+def absorbed_sketch(session):
+    boss = session.model.features[0]
+    sketch = Feature("Sketch1", session.model, "ProfileFeature")
+    sketch.owner = boss
+    boss.absorbed = [sketch]
+
+
+@pytest.mark.parametrize("options,flags,absorbed", [
+    ({}, 2, ["Sketch1"]), ({"with_absorbed": False}, 0, []),
+    ({"with_absorbed": False, "with_children": True}, 1, []), ({"with_children": True}, 3, ["Sketch1"])])
+def test_delete_lists_the_absorbed_sketch(session, options, flags, absorbed):
+    absorbed_sketch(session)
+    assert f.delete_feature(session, "Boss", dry_run=True, **options)["absorbed"] == absorbed
+    result = f.delete_feature(session, "Boss", **options)
+    assert result["ok"] and result["absorbed"] == absorbed and session.model.delete_flags == [flags]
+
+
+def test_disabled_equations_are_listed_and_left_alone(session):
+    disabled = "'\"D1@Boss\" = 25mm"
+    session.model.equations.values.append(disabled)
+    rows = f.list_equations(session)["equations"]
+    assert rows[1]["name"] is None and rows[1]["disabled"] is True and rows[1]["equation"] == disabled
+    assert rows[0]["name"] == "Width" and rows[0]["disabled"] is False
+    assert f.set_equation(session, '"Width" = 20mm')["ok"]
+    assert f.delete_feature(session, "Boss", dry_run=True)["referencing_equations"] == []
+    with pytest.raises(CadError, match="exact left-side"):
+        f.delete_equation(session, "D1@Boss")
+    assert f.delete_equation(session, "Width")["ok"]
+    assert f.delete_feature(session, "Boss")["ok"]
+    assert session.model.equations.values == [disabled]
+    assert f.delete_equation(session, 0)["ok"]
+
+
+def test_distinct_edges_need_one_key_each_and_keep_their_order(session, monkeypatch):
+    edges = [Edge() for _ in range(300)]
+    keys, calls = {id(edge): index for index, edge in enumerate(edges)}, []
+
+    def persistent(entity):
+        calls.append(entity)
+        return keys[id(entity)].to_bytes(4, "little")
+
+    session.model.Extension.GetPersistReference3 = persistent
+    monkeypatch.setattr(f, "_same", lambda *args: pytest.fail("pairwise comparison"))
+    assert f._distinct(session.model, [*edges, None, *reversed(edges)]) == edges
+    assert len(calls) == 600
+
+
+def test_distinct_without_persistent_references_compares_native_identity(session):
+    first, second, third = (SimpleNamespace(_oleobj_=value) for value in ("a", "a", "b"))
+    assert f._distinct(session.model, [first, second, third]) == [first, third]

@@ -231,3 +231,51 @@ def test_circular_edge_length_and_radius_from_native_curve(session):
 def test_invalid_topology_numbers_are_rejected(value):
     with pytest.raises(CadError):
         api.number(value)
+
+
+def scan_counter(session, count=40):
+    calls = []
+    edges = [Edge([0.0, 0.0, 0.0], [0.001 * (i + 1), 0.0, 0.0]) for i in range(count)]
+    for edge in edges:
+        edge.GetCurve = lambda edge=edge: calls.append(edge) or edge.curve
+    session.model.bodies[0].GetEdges = lambda: edges
+    return edges, calls
+
+
+def test_edge_ids_resolve_without_scanning_the_edges_again(session):
+    edges, calls = scan_counter(session)
+    ids = [row["id"] for row in api.list_edges(session)["edges"]]
+    assert len(calls) == 40
+    assert api.resolve_edges(session, ",".join(ids[:10])) == edges[:10]
+    assert api.resolve(session, {"id": ids[3]}, kind="edge") is edges[3]
+    assert api.resolve(session, 5, kind="edge") is edges[4]
+    assert len(api.resolve_edges(session, "x", min_length_mm=20.5)) == 20
+    assert len(calls) == 40
+    session.model.stamp += 1
+    api.list_edges(session)
+    assert len(calls) == 80
+
+
+def test_a_face_id_resolves_without_building_records(session, monkeypatch):
+    token = api.list_faces(session)["faces"][0]["id"]
+    monkeypatch.setattr(api, "face_records", lambda *args: pytest.fail("records built"))
+    assert api.resolve(session, token) is session.model.bodies[0].faces[0]
+
+
+def test_cached_edges_survive_a_changed_answer(session):
+    first = api.list_edges(session)
+    first["edges"][0]["length_mm"] = -1
+    assert api.list_edges(session)["edges"][0]["length_mm"] == 10
+
+
+def test_a_filtered_query_does_not_narrow_the_next_one(session):
+    assert api.list_edges(session, min_length_mm=5)["count"] == 3
+    assert api.list_edges(session)["count"] == 4
+
+
+def test_edge_length_comes_from_the_curve_between_its_parameters():
+    edge = NS(
+        GetCurve=lambda: NS(GetLength3=lambda low, high: (high - low) / 100),
+        GetCurveParams3=lambda: NS(UMinValue=0.5, UMaxValue=1.0),
+    )
+    assert api.edge_length_mm(edge) == pytest.approx(5)

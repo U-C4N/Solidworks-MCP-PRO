@@ -803,3 +803,28 @@ def test_rotation_matrix_remains_rigid():
         for j in range(3):
             assert sum(a * b for a, b in zip(columns[i], columns[j])) == pytest.approx(1 if i == j else 0)
     assert math.hypot(*columns[0]) == pytest.approx(1)
+
+
+def test_wall_check_resolves_each_face_once_and_skips_thick_pairs(session, monkeypatch):
+    from solidworks_mcp_pro.native import mesh
+
+    model = PartModel()
+    model.bodies = [Body(high=(0.01, 0.01, 0.0005))]
+    monkeypatch.setattr(mesh, "native_triangles", lambda s: [((0, 0, 0), (1, 0, 0), (0, 1, 0))])
+    resolved, resolve = [], api.resolve
+    monkeypatch.setattr(api, "resolve", lambda s, ref, **kw: resolved.append(ref) or resolve(s, ref, **kw))
+    result = api.check_printability(Session(model), min_wall_mm=1)
+    assert len(resolved) == len(set(resolved)) == 6
+    assert [v["thickness_mm"] for v in result["wall_check"]["violations"]] == pytest.approx([0.5, 0.5])
+    assert result["wall_check"]["samples"] == result["wall_check"]["violations"]
+    assert result["status"] == "fail"
+    assert api.check_printability(Session(PartModel()), min_wall_mm=1)["wall_check"]["samples"] == []
+
+
+def test_mass_properties_create_one_native_property_object(session):
+    model = PartModel()
+    made = []
+    model.Extension.CreateMassProperty = lambda: made.append(1) or model.mass
+    values = api.get_mass_properties(Session(model))["mass_properties"]
+    assert values["surface_area_mm2"] == pytest.approx(600) and values["center_of_mass_mm"] == [5, 5, 5]
+    assert len(made) == 1

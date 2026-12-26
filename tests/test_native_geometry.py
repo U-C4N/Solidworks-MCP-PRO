@@ -831,3 +831,124 @@ def test_sketch_creation_exception_restores_addtodb_and_ends_owned_edit(session)
     with pytest.raises(RuntimeError, match='line failure'):
         g.add_extruded_profile(session, [[0, 0], [10, 0], [10, 10]], 3)
     assert session.model.active is None and session.model.SketchManager.AddToDB is False
+
+
+SQUARE = [[-2, -2], [2, -2], [2, 2], [-2, 2]]
+
+
+@pytest.mark.parametrize('path,shift', [([[0, 0, 0], [40, 0, 0]], (0, 0)), ([[10, 20, 0], [50, 20, 0]], (10, 20))])
+def test_sweep_profile_is_drawn_at_the_path_start(session, path, shift):
+    lines = []
+    create = session.model.SketchManager.CreateLine
+    session.model.SketchManager.CreateLine = lambda *args: (lines.append(args), create(*args))[1]
+    g.add_swept_profile(session, SQUARE, path)
+    assert [line[:3] for line in lines[1:]] == [
+        pytest.approx(((x+shift[0])/1000, (y+shift[1])/1000, 0.)) for x, y in SQUARE]
+
+
+class HalfFace(Face):
+    """One of two coplanar top faces, split along x = split."""
+    def __init__(self, model, low, high):
+        super().__init__(model)
+        self.low, self.high = low, high
+
+    def GetClosestPointOn(self, x, y, z):
+        return [min(max(x, self.low), self.high), y, self.offset]
+
+
+@pytest.fixture
+def split_top(session, monkeypatch):
+    from solidworks_mcp_pro.native import topology
+    halves = [HalfFace(session.model, 0., .04), HalfFace(session.model, .06, .1)]
+
+    def ambiguous(reference, point_mm=None):
+        raise CadError('ENTITY_AMBIGUOUS', 'Expected one face; found 2.')
+    session.resolve_face = ambiguous
+    monkeypatch.setattr(topology, 'outermost_faces', lambda session, reference: halves)
+    return halves
+
+
+@pytest.mark.parametrize('x,index', [(20, 0), (80, 1)])
+def test_hole_on_a_split_top_takes_the_face_under_its_point(session, split_top, x, index):
+    assert g._face(session, '+z', [x, 10, 0]) is split_top[index]
+    assert g.add_hole(session, 6, x, 10)['center_mm'] == [x, 10, 10]
+
+
+def test_point_between_split_faces_is_refused(session, split_top):
+    with pytest.raises(CadError) as caught:
+        g.add_hole(session, 6, 50, 10)
+    assert caught.value.code == 'POINT_OUTSIDE_FACE'
+    with pytest.raises(CadError) as caught:
+        g._face(session, '+z')
+    assert caught.value.code == 'ENTITY_AMBIGUOUS'
+    assert not session.model.calls
+
+
+def test_counterbore_on_a_split_top_survives_its_own_clearance_hole(session, split_top):
+    first = split_top[0]
+    nearest = first.GetClosestPointOn
+    first.GetClosestPointOn = lambda x, y, z: (
+        [x+.003, y, .01] if any(op == 'FeatureCut4' for op, _ in session.model.calls) else nearest(x, y, z))
+    assert g.add_counterbore_hole(session, 6, 12, 3, 20, 10)['center_mm'] == [20, 10, 10]
+
+
+def test_two_coplanar_faces_are_told_apart_by_the_real_resolver():
+    from solidworks_mcp_pro.native.topology import outermost_faces, resolve
+    from test_native_assembly import Body, PartModel, Session as TopologySession
+    model = PartModel()
+    model.bodies = [Body(high=(.01, .01, .01)), Body(low=(.02, 0., 0.), high=(.03, .01, .01))]
+    topology_session = TopologySession(model)
+    topology_session.resolve_face = lambda reference: resolve(topology_session, reference)
+    tops = [body.faces[-1] for body in model.bodies]
+    assert outermost_faces(topology_session, 'front') == tops
+    assert g._face(topology_session, '+z', [25, 5, 0]) is tops[1]
+    with pytest.raises(CadError) as caught:
+        g._face(topology_session, '+z', [15, 5, 0])
+    assert caught.value.code == 'POINT_OUTSIDE_FACE'
+
+
+@pytest.mark.parametrize('segment', [{'line': [30, -10]}, {'arc': [30, -10]}, {'arc': [30, 0], 'through': [25, -3]}])
+def test_tangent_segment_after_a_spline_is_refused_before_cad(session, segment):
+    with pytest.raises(CadError) as caught:
+        g.add_sketch(session, 'front', [0, 0], [{'spline': [[10, 10], [20, 0]]}, {**segment, 'tangent': True}])
+    assert caught.value.code == 'SPLINE_TANGENCY_UNSUPPORTED'
+    assert caught.value.details['mutation_started'] is False
+    assert not session.model.calls
+
+
+def test_collinear_path_point_takes_no_bend():
+    with_point = g.rounded_polyline([[0, 0, 0], [15, 0, 0], [30, 0, 0], [30, 30, 0]], 5, closed=False)
+    without = g.rounded_polyline([[0, 0, 0], [30, 0, 0], [30, 30, 0]], 5, closed=False)
+    assert [piece['kind'] for piece in with_point] == ['line', 'line', 'arc', 'line']
+    assert with_point[2:] == without[1:]
+    with pytest.raises(CadError) as caught:
+        g.rounded_polyline([[0, 0], [30, 0], [10, 0]], 2, closed=False)
+    assert caught.value.code == 'INVALID_RADIUS'
+
+
+BOWTIE = [[0, 0], [10, 10], [10, 0], [0, 10]]
+
+
+@pytest.mark.parametrize('build', [
+    lambda s: g.add_extruded_profile(s, BOWTIE, 5),
+    lambda s: g.add_extruded_profile_on_plane(s, [[x, 0, y] for x, y in BOWTIE], 'top', 5),
+    lambda s: g.add_revolved_profile(s, BOWTIE),
+    lambda s: g.add_swept_profile(s, BOWTIE, [[0, 0], [30, 0]]),
+    lambda s: g.add_lofted_solid(s, [SQUARE, BOWTIE], [0, 20]),
+    lambda s: g.cut_profile_through_plane(s, BOWTIE, 'front')])
+def test_crossing_profile_is_refused_before_cad(session, build):
+    with pytest.raises(CadError) as caught:
+        build(session)
+    assert caught.value.code == 'SELF_INTERSECTING_PROFILE'
+    assert not session.model.calls and len(session.model.features) == 1
+
+
+def test_simple_profiles_are_accepted():
+    star = [[r*math.cos(math.pi*i/5), r*math.sin(math.pi*i/5)] for i, r in enumerate([20, 8]*5)]
+    ring = [[50*math.cos(math.tau*i/1000), 50*math.sin(math.tau*i/1000)] for i in range(1000)]
+    ell = [[0, 0], [30, 0], [30, 5], [5, 5], [5, 30], [0, 30]]
+    for profile in (SQUARE, star, ell, ring, list(reversed(star))):
+        assert len(g.rotated_points(profile)) == len(profile)
+    ring[10], ring[500] = ring[500], ring[10]
+    with pytest.raises(CadError):
+        g.rotated_points(ring)

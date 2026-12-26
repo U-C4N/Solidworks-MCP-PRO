@@ -101,3 +101,13 @@ def test_self_guarded_tools_exist_and_are_neither_reads_nor_document_operations(
     from solidworks_mcp_pro.native.catalogue import DOCUMENT_OPERATIONS, SELF_GUARDED
     assert SELF_GUARDED == {"rebuild"} and SELF_GUARDED <= set(contracts())
     assert not SELF_GUARDED & (READ_ONLY | DOCUMENT_OPERATIONS)
+
+
+def test_hole_wizard_size_names_both_spellings():
+    field = {tool.name: tool for tool in list_tools()}["add_hole_wizard"].inputSchema["properties"]["size"]
+    assert "M6 for clearance holes, M6x1.0 for tapped holes" in field["description"]
+
+
+@pytest.mark.parametrize("tool,field", [("add_chamfer", "tangent_propagation"), ("delete_feature", "with_absorbed")])
+def test_new_options_default_to_the_former_behaviour(tool, field):
+    assert contracts()[tool]["properties"][field] == {"default": True, "type": "boolean"}

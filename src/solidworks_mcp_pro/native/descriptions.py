@@ -111,7 +111,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "add_swept_profile": (
         "Sweeps a closed 2D profile (mm) along a 3D polyline path; the profile is sketched on a plane normal to the "
         "first path segment, with its origin at the path start. Changes the active part (edit rights needed). Fails "
-        "with DEGENERATE_GEOMETRY, RADIUS_TOO_LARGE or FEATURE_CREATION_FAILED."),
+        "with DEGENERATE_GEOMETRY, RADIUS_TOO_LARGE or SELF_INTERSECTING_PROFILE."),
     "add_lofted_solid": (
         "Lofts a solid through 2 to 128 sections, each a closed polygon or a circle, placed on planes parallel to "
         "Front at strictly increasing Z heights in mm; it creates the planes and sketches it needs. Changes the "
@@ -152,8 +152,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "depth_mm deep; from_edges=true dimensions its centre to two straight edges of the face. Changes the active "
         "part (edit rights needed). Fails with PLANAR_FACE_REQUIRED, POINT_OUTSIDE_FACE or ENTITY_NOT_FOUND."),
     "add_hole_wizard": (
-        "Adds an ISO Hole Wizard hole (clearance, counterbore, countersink or tapped) of an installed size such as "
-        "M6 at a model point (mm) on a planar face, through all or depth_mm deep, and reads back its position, size "
+        "Adds an ISO Hole Wizard hole (clearance, counterbore, countersink or tapped) of an installed size "
+        "at a model point (mm) on a planar face, through all or depth_mm deep, and reads back its position, size "
         "and fit; thread=modeled also adds a real thread to a tapped hole. Changes the active part (edit rights "
         "needed). Fails with HOLE_STANDARD_UNAVAILABLE, HOLE_SIZE_READBACK_FAILED or POINT_OUTSIDE_FACE."),
     "add_boss_on_face": (
@@ -194,7 +194,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "add_sketch": (
         "Creates a sketch on a plane: a chain of line, arc and spline segments from start_mm in the plane's sketch "
         "coordinates (mm), for later use by extrude_sketch, cut_sketch or loft_sketches. Changes the active part "
-        "(edit rights needed). Fails with INVALID_ARGUMENT, TANGENCY_MISMATCH or DEGENERATE_GEOMETRY."),
+        "(edit rights needed). Fails with INVALID_ARGUMENT, TANGENCY_MISMATCH or SPLINE_TANGENCY_UNSUPPORTED."),
     "cut_sketch": (
         "Cuts an existing closed sketch into the part, through all or depth_mm deep (reverse flips the direction). "
         "Changes the active part (edit rights needed). Fails with FEATURE_NOT_UNIQUE or FEATURE_CREATION_FAILED."),
@@ -225,8 +225,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "needed). Fails with PLANAR_FACE_REQUIRED or FULL_ROUND_SIDES_AMBIGUOUS."),
     "add_chamfer": (
         "Chamfers edges by distance_mm at angle_deg (default 45 degrees): all edges or those an edge selector picks; "
-        "from_face sets the face the distance is measured on. Changes the active part (edit rights needed). Fails "
-        "with NO_EDGES, INVALID_ARGUMENT or CHAMFER_REFERENCE_MISMATCH."),
+        "from_face sets the face the distance is measured on, and direction_verified reports whether the face area "
+        "confirmed it. Changes the active part (edit rights needed). Fails with NO_EDGES, CHAMFER_REFERENCE_MISMATCH "
+        "or CHAMFER_DIRECTION_UNVERIFIED."),
     "add_linear_pattern": (
         "Repeats a feature (default: the last solid feature) count times, spacing_mm apart, along a signed world "
         "axis. Changes the active part (edit rights needed). Fails with INVALID_ARGUMENT, FEATURE_NOT_UNIQUE or "
@@ -259,8 +260,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Lists the feature tree of the active document, subfeatures included, with name, type, parent, suppression "
         "state and native error code. Read-only."),
     "delete_feature": (
-        "Deletes a feature by exact name. Run dry_run=true first to see its child features and the equations that "
-        "use it; deleting those needs with_children=true and with_equations=true (DEPENDENT_FEATURES_PRESENT, "
+        "Deletes a feature by exact name, with its absorbed sketches unless with_absorbed=false. Run dry_run=true "
+        "first to see its child features, absorbed sketches and the equations that use it; deleting children or "
+        "equations needs with_children=true or with_equations=true (DEPENDENT_FEATURES_PRESENT, "
         "REFERENCING_EQUATIONS_PRESENT). Changes the active document (edit rights needed); also fails with "
         "FEATURE_NOT_UNIQUE or FEATURE_DELETE_FAILED."),
     "suppress_feature": (
@@ -290,7 +292,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "DUPLICATE_EQUATION or EQUATION_POSTCONDITION_FAILED."),
     "list_equations": (
         "Lists the active document's equations with index, text, left-side name, evaluated value, global flag and "
-        "validity. Read-only."),
+        "validity; a disabled one has no name and disabled=true. Read-only."),
     "delete_equation": (
         "Deletes one equation by left-side name or list index, evaluates and rebuilds; a broken result restores the "
         "previous equations. Changes the active document (edit rights needed). Fails with EQUATION_NOT_UNIQUE or "
@@ -528,7 +530,7 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "add_counterbore_hole.cbore_depth_mm": "Counterbore depth in mm.",
     "add_hole_on_face.diameter_mm": "Hole diameter in mm.",
     "add_hole_wizard.kind": "Hole type: clearance, counterbore, countersink or tapped.",
-    "add_hole_wizard.size": "Installed ISO hole-table size, such as M6.",
+    "add_hole_wizard.size": "Installed ISO hole-table size: M6 for clearance holes, M6x1.0 for tapped holes.",
     "add_hole_wizard.depth_mm": "Hole depth in mm; null makes a through hole.",
     "add_hole_wizard.fit": "Clearance fit: close, normal or loose.",
     "add_hole_wizard.thread": "Tapped-hole thread: cosmetic, or modeled to add a real thread feature.",
@@ -560,14 +562,15 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "add_sketch.start_mm": "Start point [x, y] in mm in the plane's sketch coordinates.",
     "add_sketch.segments": ("Chain of 1 to 4096 segments in mm, each one object: {\"line\": [x, y]}, "
                             "{\"arc\": [x, y], \"through\": [x, y]}, {\"arc\": [x, y], \"tangent\": true} or "
-                            "{\"spline\": [[x, y], ...]}; tangent=true on a line or arc requires tangency."),
+                            "{\"spline\": [[x, y], ...]}; tangent=true on a line or arc requires "
+                            "tangency with the line or arc before it."),
     "add_sketch.name": "Name for the new sketch; null keeps the SOLIDWORKS name.",
 
     # features.py
     "combine_bodies.operation": "add, subtract or intersect (aliases: union, cut, common).",
     "combine_bodies.main": "Body kept by the operation: body name or ID from list_bodies.",
     "combine_bodies.tools": "Tool bodies by name or list_bodies ID; null uses every other body.",
-    "add_thread.size": "Metric thread as diameter x pitch in mm, such as M10x1.5.",
+    "add_thread.size": "Metric thread as diameter x pitch in mm, such as M10x1.5; a hole needs its tap-drill diameter.",
     "add_thread.length_mm": "Thread length in mm.",
     "add_thread.x_mm": "X of the starting circular edge's centre in mm.",
     "add_thread.y_mm": "Y of the starting circular edge's centre in mm.",
@@ -581,6 +584,7 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "add_chamfer.distance_mm": "Chamfer distance in mm.",
     "add_chamfer.angle_deg": "Chamfer angle in degrees, strictly between 0 and 90.",
     "add_chamfer.from_face": "Face the distance is measured on; every chamfered edge must lie on it; null for none.",
+    "add_chamfer.tangent_propagation": "true continues the chamfer along tangent edges.",
     "add_linear_pattern.spacing_mm": "Distance between neighbouring instances in mm.",
     "add_linear_pattern.direction": "Signed world axis: +x, -x, +y, -y, +z or -z (x means +x).",
     "add_circular_pattern.center_x_mm": "X of the Z-parallel pattern axis in mm.",
@@ -596,7 +600,8 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
     "delete_feature.name": "Exact name of the feature to delete.",
     "delete_feature.with_children": "true also deletes features that depend on it.",
     "delete_feature.with_equations": "true also deletes equations that reference it.",
-    "delete_feature.dry_run": "true only reports the children and equations that would be affected.",
+    "delete_feature.dry_run": "true only reports the children, absorbed sketches and equations that would be affected.",
+    "delete_feature.with_absorbed": "true also deletes the sketches the feature absorbed; false keeps them.",
     "suppress_feature.name": "Exact feature name.",
     "reorder_feature.name": "Exact name of the feature to move.",
     "reorder_feature.before": "Exact name of the feature it should come before.",

@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import binding
 from .errors import CadError
@@ -111,17 +112,28 @@ def get_mass_properties(session):
     from ..design_validation import _Reader, DesignValidationError
 
     model = session._require_model()
-    reader = _Reader(model)
+    created = []
+
+    def create():
+        created.append(
+            binding.wrap(
+                binding.wrap(model.Extension, "IModelDocExtension").CreateMassProperty(), "IMassProperty"
+            )
+        )
+        return created[-1]
+
+    # Building an IMassProperty measures the whole model, so the checked reader
+    # and the two values it does not report share one object.
+    source = SimpleNamespace(
+        GetType=model.GetType,
+        GetComponents=lambda top: binding.wrap(model, "IAssemblyDoc").GetComponents(top),
+        Extension=SimpleNamespace(CreateMassProperty=create),
+    )
     try:
-        values = reader.mass()
+        values = _Reader(source).mass()
     except DesignValidationError as exc:
         raise CadError(exc.code, str(exc)) from exc
-    native = binding.wrap(
-        binding.wrap(model.Extension, "IModelDocExtension").CreateMassProperty(), "IMassProperty"
-    )
-    native.UseSystemUnits = True
-    if not native.UseSystemUnits:
-        raise CadError("MASS_UNITS_UNVERIFIED", "Native SI units were not retained.")
+    native = created[-1]
     values["center_of_mass_mm"] = [v * 1000 for v in vector(native.CenterOfMass, "center of mass")]
     values["surface_area_mm2"] = number(native.SurfaceArea, "surface area") * 1e6
     return {
@@ -829,6 +841,20 @@ def check_printability(session, up="+z", overhang_deg=45.0, min_wall_mm=None):
     }
     if wall is not None:
         faces = face_records(session)
+        resolved, on_plane = {}, {}
+
+        def closest_mm(face, point):
+            if face["id"] not in resolved:
+                resolved[face["id"]] = resolve(session, face["id"], kind="face")
+            values = items(resolved[face["id"]].GetClosestPointOn(*[v / 1000 for v in point]))
+            return [v * 1000 for v in values[:3]] if len(values) >= 3 else None
+
+        def plane_point(face):
+            # The centre of a tilted face's bounding box can lie off its plane.
+            if face["id"] not in on_plane:
+                on_plane[face["id"]] = closest_mm(face, face["center_mm"])
+            return on_plane[face["id"]]
+
         for first in faces:
             if first["surface"] != "plane" or first.get("normal") is None:
                 continue
@@ -843,11 +869,13 @@ def check_printability(session, up="+z", overhang_deg=45.0, min_wall_mm=None):
                     or sum(a * b for a, b in zip(n, second["normal"])) > -0.9999
                 ):
                     continue
-                candidate = resolve(session, second["id"], kind="face")
-                closest = items(candidate.GetClosestPointOn(*[v / 1000 for v in p]))
-                if len(closest) < 3:
+                here, there = plane_point(first), plane_point(second)
+                if here and there and abs(sum(n[i] * (there[i] - here[i]) for i in range(3))) >= wall:
                     continue
-                delta = [closest[i] * 1000 - p[i] for i in range(3)]
+                closest = closest_mm(second, p)
+                if closest is None:
+                    continue
+                delta = [closest[i] - p[i] for i in range(3)]
                 d = math.hypot(*delta)
                 inward = sum(delta[i] * n[i] for i in range(3))
                 if d > 1e-7 and inward < -1e-7 and abs(abs(inward) - d) <= 1e-5:
@@ -872,7 +900,7 @@ def check_printability(session, up="+z", overhang_deg=45.0, min_wall_mm=None):
         "saved": False,
         "limitations": [
             "Discrete graphics tessellation is not manufacturing or printer-path certification.",
-            "Wall screening samples opposed planar faces only; untested regions remain unknown.",
+            "Wall screening samples opposed planar faces closer than min_wall_mm only; untested regions remain unknown.",
         ],
     }
 

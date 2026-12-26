@@ -126,3 +126,11 @@ def test_template_markers_in_title_are_literal(tmp_path):
     content = target.read_text(encoding="utf-8")
     raw = content.split('<script id="mesh-data" type="application/json">')[1].split("</script>")[0]
     assert json.loads(raw)["title"] == "__SWPRO_TITLE__ __SWPRO_DATA__"
+
+
+@pytest.mark.parametrize("name", ["Gövde", "Ångström", "ŞİŞE"])
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1254"])
+def test_ascii_stl_with_a_non_ascii_solid_name_loads(tmp_path, name, encoding):
+    path = ascii_stl(tmp_path / "shape.stl")
+    path.write_bytes(path.read_text(encoding="ascii").replace("tetra", name).encode(encoding))
+    assert viz.inspect_stl(path)["triangle_count"] == 4

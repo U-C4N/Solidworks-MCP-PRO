@@ -95,9 +95,10 @@ def _key(model, entity):
     return id(getattr(entity, "_oleobj_", entity))
 
 
-def _token(session, entity, kind, component_name=None):
-    cache = _cache(session)
-    key = (kind, component_name, _key(session._require_model(), entity))
+def _token(session, entity, kind, component_name=None, *, cache=None, native_key=None):
+    cache = _cache(session) if cache is None else cache
+    native_key = _key(session._require_model(), entity) if native_key is None else native_key
+    key = (kind, component_name, native_key)
     if key not in cache["keys"]:
         prefix = "F" if kind == "face" else "E"
         cache["counts"][kind] += 1
@@ -206,7 +207,7 @@ def face_records(session, component=None) -> list[dict]:
         for raw in items(body.GetFaces(), "body faces"):
             face = _context(comp, raw, "IFace2")
             name = str(comp.Name2) if comp is not None else None
-            token = _token(session, face, "face", name)
+            token = _token(session, face, "face", name, cache=cache)
             if token in seen:
                 continue
             seen.add(token)
@@ -241,12 +242,22 @@ def face_records(session, component=None) -> list[dict]:
     return records
 
 
-def _edge_record(session, edge, comp, index):
-    name = str(comp.Name2) if comp is not None else None
-    curve = binding.wrap(edge.GetCurve(), "ICurve")
+def _curve_length_mm(edge, curve) -> float:
     params = binding.wrap(edge.GetCurveParams3(), "ICurveParamData")
     lower, upper = number(params.UMinValue), number(params.UMaxValue)
-    length = number(curve.GetLength3(lower, upper), "edge length") * 1000
+    return number(curve.GetLength3(lower, upper), "edge length") * 1000
+
+
+def edge_length_mm(edge) -> float:
+    """Length of an edge along its curve; IEdge itself exposes no length."""
+    edge = binding.wrap(edge, "IEdge")
+    return _curve_length_mm(edge, binding.wrap(edge.GetCurve(), "ICurve"))
+
+
+def _edge_record(edge, comp, token, index):
+    name = str(comp.Name2) if comp is not None else None
+    curve = binding.wrap(edge.GetCurve(), "ICurve")
+    length = _curve_length_mm(edge, curve)
     ends = []
     for method in ("GetStartVertex", "GetEndVertex"):
         vertex = binding.wrap(getattr(edge, method)(), "IVertex")
@@ -255,7 +266,7 @@ def _edge_record(session, edge, comp, index):
         )
     kind = "line" if curve.IsLine() else "circle" if curve.IsCircle() else "other"
     record = {
-        "id": _token(session, edge, "edge", name),
+        "id": token,
         "index": index,
         "type": kind,
         "length_mm": length,
@@ -279,21 +290,35 @@ def _edge_record(session, edge, comp, index):
     return record
 
 
+def _edge_inventory(session, component=None) -> list[tuple]:
+    """(record, native key) of every edge, read from COM once per model signature."""
+    cache = _cache(session)
+    if component in cache["edges"]:
+        return cache["edges"][component]
+    model = session._require_model()
+    inventory, seen = [], set()
+    for comp, body in _bodies(session, component):
+        name = str(comp.Name2) if comp is not None else None
+        for raw in items(body.GetEdges(), "body edges"):
+            edge = binding.wrap(raw, "IEdge")
+            native_key = _key(model, edge)
+            token = _token(session, edge, "edge", name, cache=cache, native_key=native_key)
+            if token not in seen:
+                seen.add(token)
+                inventory.append((_edge_record(edge, comp, token, len(seen)), native_key))
+    cache["edges"][component] = inventory
+    return inventory
+
+
 def edge_records(
     session, face=None, feature=None, within_mm=None, min_length_mm=None, component=None
 ) -> list[dict]:
-    cache = _cache(session)
     face_keys = None
     if face is not None:
         selected_face = resolve(session, face, kind="face", component=component)
         face_keys = {
             _key(session._require_model(), edge) for edge in items(selected_face.GetEdges(), "face edges")
         }
-    values = [
-        (comp, edge)
-        for comp, body in _bodies(session, component)
-        for edge in items(body.GetEdges(), "body edges")
-    ]
     feature_keys = None
     if feature is not None:
         native_feature = session.find_feature(feature)
@@ -309,14 +334,9 @@ def edge_records(
         )
     if min_length_mm is not None and minimum < 0:
         raise CadError("INVALID_ARGUMENT", "min_length_mm cannot be negative.")
-    records, seen = [], set()
-    for comp, raw in values:
-        edge = binding.wrap(raw, "IEdge")
-        record = _edge_record(session, edge, comp, len(seen) + 1)
-        if record["id"] in seen:
-            continue
-        seen.add(record["id"])
-        native_key = _key(session._require_model(), edge)
+    records = []
+    for cached, native_key in _edge_inventory(session, component):
+        record = dict(cached)
         if face_keys is not None and native_key not in face_keys:
             continue
         if feature_keys is not None and native_key not in feature_keys:
@@ -347,7 +367,6 @@ def edge_records(
             ):
                 continue
         records.append(record)
-    cache["edges"][component] = records
     return records
 
 
@@ -358,6 +377,37 @@ def _closest(entity, point):
         raise CadError("ENTITY_DISTANCE_UNAVAILABLE", "Native closest-point query returned no point.")
     closest = [number(v) * 1000 for v in values[:3]]
     return math.dist(point, closest)
+
+
+def _facing(records, direction) -> list[dict]:
+    """Faces whose normal points along a signed axis."""
+    axis = AXES[direction]
+    return [
+        v
+        for v in records
+        if v.get("normal") is not None and sum(a * b for a, b in zip(v["normal"], axis)) > 1 - 1e-5
+    ]
+
+
+def _outermost(candidates, direction) -> list[dict]:
+    axis = AXES[direction]
+    heights = [sum(a * b for a, b in zip(v["center_mm"], axis)) for v in candidates]
+    largest = max(heights, default=0.0)
+    return [v for v, height in zip(candidates, heights) if abs(height - largest) < 1e-6]
+
+
+def _direction(reference):
+    return ALIASES.get(str(reference).lower(), str(reference).lower()) if reference is not None else None
+
+
+def outermost_faces(session, reference) -> list:
+    """Every native face a direction alias stands for; empty when it is no alias."""
+    direction = _direction(reference)
+    if direction not in AXES:
+        return []
+    records = _outermost(_facing(face_records(session), direction), direction)
+    tokens = _cache(session)["tokens"]
+    return [tokens[v["id"]][2] for v in records]
 
 
 def resolve(session, reference, kind="face", component=None, point_mm=None):
@@ -374,11 +424,6 @@ def resolve(session, reference, kind="face", component=None, point_mm=None):
         component = reference.get("component", component)
         point_mm = reference.get("at", point_mm)
         reference = reference.get("id")
-    records = (
-        face_records(session, component) if kind == "face" else edge_records(session, component=component)
-    )
-    if isinstance(reference, str) and reference.startswith("#") and reference[1:].isdigit():
-        reference = int(reference[1:])
     if isinstance(reference, str) and reference[:1] in {"F", "E"} and "_" in reference:
         token = cache["tokens"].get(reference)
         if token is None:
@@ -386,6 +431,11 @@ def resolve(session, reference, kind="face", component=None, point_mm=None):
         if token[0] != kind or component is not None and token[1] != component:
             raise CadError("ENTITY_SCOPE_MISMATCH", "Entity ID belongs to another type or component.")
         return token[2]
+    records = (
+        face_records(session, component) if kind == "face" else edge_records(session, component=component)
+    )
+    if isinstance(reference, str) and reference.startswith("#") and reference[1:].isdigit():
+        reference = int(reference[1:])
     if isinstance(reference, int) and not isinstance(reference, bool):
         if not 1 <= reference <= len(records):
             raise CadError("ENTITY_NOT_FOUND", "Entity index is outside the current inventory.")
@@ -393,17 +443,12 @@ def resolve(session, reference, kind="face", component=None, point_mm=None):
     if isinstance(reference, (list, tuple)):
         point_mm = vector(reference)
         reference = None
-    direction = ALIASES.get(str(reference).lower(), str(reference).lower()) if reference is not None else None
+    direction = _direction(reference)
     candidates = records
     if direction in AXES:
         if kind != "face":
             raise CadError("INVALID_ARGUMENT", "Directional face aliases cannot select an edge.")
-        axis = AXES[direction]
-        candidates = [
-            v
-            for v in records
-            if v.get("normal") is not None and sum(a * b for a, b in zip(v["normal"], axis)) > 1 - 1e-5
-        ]
+        candidates = _facing(records, direction)
     elif reference is not None:
         raise CadError("ENTITY_NOT_FOUND", f"Unknown exact entity reference {reference!r}.")
     if point_mm is not None:
@@ -416,12 +461,8 @@ def resolve(session, reference, kind="face", component=None, point_mm=None):
             raise CadError("ENTITY_NOT_FOUND", "No entity passes the explicit point-distance tolerance.")
         tied = [v for distance, _, v in ranked if abs(distance - ranked[0][0]) <= 1e-7]
         candidates = tied
-    elif direction in AXES and candidates:
-        axis = AXES[direction]
-        largest = max(sum(a * b for a, b in zip(v["center_mm"], axis)) for v in candidates)
-        candidates = [
-            v for v in candidates if abs(sum(a * b for a, b in zip(v["center_mm"], axis)) - largest) < 1e-6
-        ]
+    elif direction in AXES:
+        candidates = _outermost(candidates, direction)
     if len(candidates) != 1:
         raise CadError(
             "ENTITY_AMBIGUOUS" if candidates else "ENTITY_NOT_FOUND",
@@ -455,9 +496,7 @@ def resolve_edges(session, edges=None, **filters):
         minimum = filters.get("skip_shorter_mm", filters.get("min_length_mm"))
         if minimum is not None:
             threshold = number(minimum, "minimum edge length")
-            result = [
-                edge for edge in result if _edge_record(session, edge, None, 0)["length_mm"] >= threshold
-            ]
+            result = [edge for edge in result if edge_length_mm(edge) >= threshold]
         if not result:
             raise CadError("ENTITY_NOT_FOUND", "The outer loop has no matching native edges.")
         return result

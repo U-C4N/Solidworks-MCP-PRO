@@ -59,15 +59,13 @@ def _read_stl(path: Path) -> list[Triangle]:
                 _point(record[:3])  # Reject non-finite supplied normals too.
                 triangles.append((_point(record[3:6]), _point(record[6:9]), _point(record[9:12])))
             return triangles
-    try:
-        source = data.decode("ascii")
-    except UnicodeDecodeError as exc:
-        raise MeshError("Invalid binary STL length or non-ASCII text STL") from exc
     triangles: list[Triangle] = []
     vertices: list[Point] = []
     state = "solid"
-    for number, line in enumerate(source.splitlines(), 1):
-        words = line.strip().split()
+    # Names come in any code page and only the grammar below matters. Lines are split
+    # as bytes, because text would also break at byte 0x85 inside a UTF-8 letter.
+    for number, line in enumerate(data.splitlines(), 1):
+        words = line.decode("latin-1").split()
         if not words:
             continue
         keyword = words[0].lower()

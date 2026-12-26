@@ -15,8 +15,13 @@ import re
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
-from . import binding
+from . import binding, topology
 from .errors import CadError
+
+
+# swFeatureChamferOption_e and swDeleteSelectionOptions_e.
+CHAMFER_FLIP, CHAMFER_TANGENT = 1, 4
+DELETE_CHILDREN, DELETE_ABSORBED = 1, 2
 
 
 def _number(value, label, *, positive=False):
@@ -49,11 +54,23 @@ def _same(left, right):
     return left is right or getattr(left, "_oleobj_", left) == getattr(right, "_oleobj_", right)
 
 
-def _distinct(values):
-    result = []
+def _distinct(model, values):
+    """First occurrences in order, by one persistent-reference key per entity."""
+    result, seen, loose = [], set(), []
     for value in values:
-        if value is not None and not any(_same(value, prior) for prior in result):
-            result.append(value)
+        if value is None:
+            continue
+        key = topology._key(model, value)
+        if type(key) is int and hasattr(value, "_oleobj_"):
+            # No persistent reference: only COM can tell whether two proxies are one object.
+            if any(_same(value, prior) for prior in loose):
+                continue
+            loose.append(value)
+        elif key in seen:
+            continue
+        else:
+            seen.add(key)
+        result.append(value)
     return result
 
 
@@ -160,10 +177,10 @@ def _edges(session, selector="all", minimum=None):
         minimum = _number(minimum, "skip_shorter_mm")
         if minimum < 0:
             raise CadError("INVALID_ARGUMENT", "skip_shorter_mm must be nonnegative.")
-        edges = [e for e in edges if _number(e.GetLength(), "Native edge length") * 1000 >= minimum]
+        edges = [edge for edge in edges if topology.edge_length_mm(edge) >= minimum]
     if not edges:
         raise CadError("NO_EDGES", "No edges match the requested selection.")
-    return _distinct(edges)
+    return _distinct(_model(session), edges)
 
 
 def _result(session, feature, name=None, **extra):
@@ -211,7 +228,7 @@ def combine_bodies(session, operation, main, tools=None, name="Combine"):
     main_body = _body(session, main)
     tool_bodies = [_body(session, value) for value in tools] if tools is not None else [
         body for body in _bodies(session) if not _same(body, main_body)]
-    if not tool_bodies or any(_same(main_body, body) for body in tool_bodies) or len(_distinct(tool_bodies)) != len(tool_bodies):
+    if not tool_bodies or any(_same(main_body, body) for body in tool_bodies) or len(_distinct(_model(session), tool_bodies)) != len(tool_bodies):
         raise CadError("INVALID_BODY_SET", "Use distinct tool bodies, excluding the main body.")
     # The native CUT signature has a separate target; ADD and INTERSECT require
     # a null target and the complete body set in ToolVar.
@@ -250,20 +267,25 @@ def add_thread(session, size, x_mm, y_mm, z_mm, length_mm, internal=False, name=
     diameter, pitch = map(float, match.groups())
     length = _number(length_mm, "length_mm", positive=True)
     center = [_number(v, "Thread center") / 1000 for v in (x_mm, y_mm, z_mm)]
-    expected = diameter - 1.08253175473 * pitch if internal else diameter
-    if pitch <= 0 or expected <= 0:
+    # A tap drill leaves 100 to 83 % of the thread depth; a shaft may be turned slightly undersize.
+    lowest, highest = ((diameter - 1.0825 * pitch - 0.05, diameter - 0.9 * pitch + 0.05) if internal
+                       else (diameter - 0.3 * pitch, diameter + 0.05))
+    if pitch <= 0 or diameter - 1.0825 * pitch <= 0:
         raise CadError("INVALID_THREAD_SIZE", "Thread diameter and pitch are incompatible.")
-    candidates = []
-    for edge in _distinct(e for body in _bodies(session) for e in _array(body.GetEdges(), "body edges")):
+    candidates, diameters = [], []
+    for edge in (e for body in _bodies(session) for e in _array(body.GetEdges(), "body edges") if e is not None):
         edge = binding.wrap(edge, "IEdge")
         curve = binding.wrap(edge.GetCurve(), "ICurve")
         if curve is None or not curve.IsCircle():
             continue
         values = _array(curve.CircleParams, "circle parameters")
-        if len(values) == 7 and math.dist(values[:3], center) <= 1e-5 and abs(values[6] * 2000 - expected) <= 0.05:
+        if (len(values) == 7 and math.dist(values[:3], center) <= 1e-5
+                and lowest - 1e-9 <= values[6] * 2000 <= highest + 1e-9):
             candidates.append(edge)
+            diameters.append(values[6] * 2000)
     if len(candidates) != 1:
-        raise CadError("THREAD_EDGE_NOT_UNIQUE", "Expected one circular start edge at the supplied center and compatible diameter.")
+        raise CadError("THREAD_EDGE_NOT_UNIQUE", "Expected one circular start edge at the supplied center and compatible diameter.",
+                       accepted_diameter_mm=[round(lowest, 4), round(highest, 4)], matching_edges=len(candidates))
     model = _model(session, part=True)
     model.ClearSelection2(True)
     _select(session, candidates[0], mark=1)
@@ -279,7 +301,7 @@ def add_thread(session, size, x_mm, y_mm, z_mm, length_mm, internal=False, name=
     definition.ThreadMethod = 0
     feature = _manager(model).CreateFeature(definition)
     return _result(session, feature, name, size=size, pitch_mm=pitch, nominal_diameter_mm=diameter,
-                   start_diameter_mm=expected, length_mm=length, internal=internal)
+                   start_diameter_mm=diameters[0], length_mm=length, internal=internal)
 
 
 def _vertex_radii(edges, entries, default_radius):
@@ -379,9 +401,9 @@ def add_full_round(session, face, x_mm, y_mm, z_mm, name="FullRound"):
     direction = _normal(center_face)
     if direction is None:
         raise CadError("PLANAR_FACE_REQUIRED", "The central full-round face must be planar.")
-    adjacent = _distinct(binding.wrap(f, "IFace2") for edge in _array(center_face.GetEdges(), "face edges")
+    adjacent = _distinct(_model(session), (binding.wrap(f, "IFace2") for edge in _array(center_face.GetEdges(), "face edges")
                          for f in _array(binding.wrap(edge, "IEdge").GetTwoAdjacentFaces2(), "adjacent faces")
-                         if f is not None and not _same(f, center_face))
+                         if f is not None and not _same(f, center_face)))
     pairs = []
     for a, b in combinations(adjacent, 2):
         an, bn = _normal(a), _normal(b)
@@ -410,11 +432,58 @@ def add_full_round(session, face, x_mm, y_mm, z_mm, name="FullRound"):
     return _result(session, _manager(model).CreateFeature(definition), name, width_mm=width * 1000)
 
 
-def add_chamfer(session, distance_mm, edges="all", name="Chamfer", angle_deg=45., from_face=None):
+def _plane_of(face):
+    """(outward normal, point on the plane) in native metres, or None for a curved face."""
+    normal = _normal(face)
+    if normal is None:
+        return None
+    params = _array(binding.wrap(face.GetSurface(), "ISurface").PlaneParams, "plane parameters")
+    if len(params) != 6:
+        raise CadError("FACE_GEOMETRY_UNAVAILABLE", "Native plane parameters are unavailable.")
+    return normal, [_number(v, "Plane point") for v in params[3:]]
+
+
+def _coplanar_area(session, plane):
+    """Area in m2 of every solid face on one plane that faces the same way."""
+    normal, origin = plane
+    total = 0.
+    for body in _bodies(session):
+        for raw in _array(body.GetFaces(), "body faces"):
+            face = binding.wrap(raw, "IFace2")
+            other = _plane_of(face)
+            if (other is not None and sum(a * b for a, b in zip(normal, other[0])) > 1 - 1e-6
+                    and abs(sum(n * (p - q) for n, p, q in zip(normal, other[1], origin))) <= 1e-7):
+                total += _number(face.GetArea(), "Face area")
+    return total
+
+
+def _persistent(model, entities):
+    """The entities with their persistent references, read before an edit replaces them."""
+    def reference(entity):
+        try:
+            return _extension(model).GetPersistReference3(entity)
+        except AttributeError:
+            return None
+    return [(entity, reference(entity)) for entity in entities]
+
+
+def _reacquire(model, saved, interface):
+    result = []
+    for entity, reference in saved:
+        found = _extension(model).GetObjectByPersistReference3(reference) if reference else None
+        found = found[0] if isinstance(found, (tuple, list)) else found
+        result.append(binding.wrap(found, interface) if found is not None else entity)
+    return result
+
+
+def add_chamfer(session, distance_mm, edges="all", name="Chamfer", angle_deg=45., from_face=None,
+                tangent_propagation=True):
     distance = _number(distance_mm, "distance_mm", positive=True) / 1000
     angle = _number(angle_deg, "angle_deg")
     if not 0 < angle < 90:
         raise CadError("INVALID_ARGUMENT", "angle_deg must be strictly between zero and ninety.")
+    if type(tangent_propagation) is not bool:
+        raise CadError("INVALID_ARGUMENT", "tangent_propagation must be boolean.")
     chosen = _edges(session, edges)
     reference = session.resolve_face(from_face) if from_face is not None else None
     if reference is not None:
@@ -422,13 +491,55 @@ def add_chamfer(session, distance_mm, edges="all", name="Chamfer", angle_deg=45.
         if any(not any(_same(edge, candidate) for candidate in adjacent) for edge in chosen):
             raise CadError("CHAMFER_REFERENCE_MISMATCH", "Each selected edge must belong to from_face.")
     model = _model(session, part=True)
-    model.ClearSelection2(True)
-    for i, edge in enumerate(chosen):
-        _select(session, edge, append=i > 0)
+
+    def create(targets, options):
+        model.ClearSelection2(True)
+        for i, edge in enumerate(targets):
+            _select(session, edge, append=i > 0)
+        created = _manager(model).InsertFeatureChamfer(options, 1, distance, math.radians(angle), 0., 0., 0., 0.)
+        if created is None:
+            raise CadError("FEATURE_CREATION_FAILED", "The native API returned no feature.")
+        return binding.wrap(created, "IFeature")
+
+    options = CHAMFER_TANGENT if tangent_propagation else 0
+    extra = {}
+    # The API has no reference-face input, only a flip option, so the side is
+    # read back from the area from_face lost. At 45 degrees both sides are equal.
+    plane = None
     if reference is not None:
-        _select(session, reference, mark=1, append=True)
-    feature = _manager(model).InsertFeatureChamfer(4, 1, distance, math.radians(angle), 0., 0., 0., 0.)
-    return _result(session, feature, name, edge_count=len(chosen), distance_mm=distance_mm, angle_deg=angle)
+        symmetric = math.isclose(angle, 45., abs_tol=1e-9)
+        extra["direction_verified"] = symmetric
+        if not symmetric and not 40 <= angle <= 50:
+            plane = _plane_of(reference)
+    if plane is None:
+        feature = create(chosen, options)
+    else:
+        right = distance * sum(topology.edge_length_mm(edge) for edge in chosen) / 1000
+        wrong = right * math.tan(math.radians(angle))
+        before, saved = _coplanar_area(session, plane), _persistent(model, chosen)
+
+        def side():
+            lost = before - _coplanar_area(session, plane)
+            if tangent_propagation and lost > max(right, wrong) + abs(right - wrong) / 2:
+                return None  # The chamfer ran on along tangent edges, so the known length proves nothing.
+            return abs(lost - right) <= abs(lost - wrong)
+
+        feature = create(chosen, options)
+        verdict = side()
+        if verdict is False:
+            model.ClearSelection2(True)
+            _select(session, feature)
+            if not _extension(model).DeleteSelection2(0):
+                raise CadError("FEATURE_DELETE_FAILED", "The chamfer measured from the wrong face could not be replaced.")
+            feature = create(_reacquire(model, saved, "IEdge"), options | CHAMFER_FLIP)
+            verdict = side()
+            if verdict is False:
+                raise CadError("CHAMFER_DIRECTION_UNVERIFIED",
+                               "Neither chamfer direction removes distance_mm from from_face; chamfer fewer edges at "
+                               "once, or give the distance and angle as seen from the other face.")
+        extra["direction_verified"] = verdict is True
+    return _result(session, feature, name, edge_count=len(chosen), distance_mm=distance_mm, angle_deg=angle,
+                   faces_created=int(feature.GetFaceCount()), **extra)
 
 
 def _count(value):
@@ -500,7 +611,7 @@ def add_circular_pattern(session, count, center_x_mm, center_y_mm, feature_name=
 def add_mirror(session, plane, offset_mm=0., features=None, name="Mirror"):
     offset = _number(offset_mm, "offset_mm")
     seeds = [_feature(session, value) for value in features] if features else [_last_solid_feature(session)]
-    if len(_distinct(seeds)) != len(seeds):
+    if len(_distinct(_model(session), seeds)) != len(seeds):
         raise CadError("INVALID_ARGUMENT", "Mirror seed features must be unique.")
     if abs(offset) > 1e-12:
         from . import geometry
@@ -527,7 +638,7 @@ def add_shell(session, thickness_mm, open_face="+z"):
     if not isinstance(refs, list) or len(refs) > 128:
         raise CadError("INVALID_ARGUMENT", "open_face must be a face reference, list, or 'none'.")
     faces = [session.resolve_face(reference) for reference in refs]
-    if len(_distinct(faces)) != len(faces):
+    if len(_distinct(_model(session), faces)) != len(faces):
         raise CadError("INVALID_ARGUMENT", "Shell opening faces must be unique.")
     model = _model(session, part=True)
     before = {(str(feature.Name), str(feature.GetTypeName2())) for feature, _ in _walk(model)}
@@ -704,6 +815,11 @@ def _equation_manager(model):
     return manager
 
 
+def _equation_disabled(equation):
+    """SOLIDWORKS marks a disabled equation with a leading apostrophe."""
+    return equation.lstrip().startswith("'")
+
+
 def _equation_lhs(equation):
     if not isinstance(equation, str) or len(equation) > 20000 or any(c in equation for c in "\x00\r\n"):
         raise CadError("INVALID_EQUATION", "An equation must be one finite-length text line.")
@@ -721,12 +837,18 @@ def list_equations(session):
         raise CadError("EQUATION_COUNT_INVALID", "Native equation count is outside its bound.")
     for index in range(count):
         equation = str(manager.Equation(index))
+        if _equation_disabled(equation):
+            # It is not evaluated, so it has neither a value nor a verdict.
+            result.append({"index": index, "equation": equation, "name": None, "value": None,
+                           "global": bool(manager.GlobalVariable(index)), "native_status": int(manager.Status),
+                           "valid": None, "disabled": True})
+            continue
         value = manager.Value(index)
         finite = type(value) in (int, float) and math.isfinite(float(value))
         status = int(manager.Status)
         result.append({"index": index, "equation": equation, "name": _equation_lhs(equation),
                        "value": float(value) if finite else None, "global": bool(manager.GlobalVariable(index)),
-                       "native_status": status, "valid": finite and status != -1})
+                       "native_status": status, "valid": finite and status != -1, "disabled": False})
     return {"ok": True, "count": count, "equations": result}
 
 
@@ -756,7 +878,8 @@ def set_equations(session, equations):
     model = _model(session)
     manager = _equation_manager(model)
     snapshot = [str(manager.Equation(i)) for i in range(int(manager.GetCount()))]
-    existing = {_equation_lhs(equation).casefold(): i for i, equation in enumerate(snapshot)}
+    existing = {_equation_lhs(equation).casefold(): i for i, equation in enumerate(snapshot)
+                if not _equation_disabled(equation)}
     try:
         for name, equation in zip(names, equations):
             if name.casefold() in existing:
@@ -768,7 +891,7 @@ def set_equations(session, equations):
         manager.EvaluateAll()
         rebuilt = bool(model.EditRebuild3())
         after = list_equations(session)
-        actual = {entry["name"].casefold(): entry for entry in after["equations"]}
+        actual = {entry["name"].casefold(): entry for entry in after["equations"] if not entry["disabled"]}
         if not rebuilt or any(name.casefold() not in actual or not actual[name.casefold()]["valid"] for name in names):
             raise CadError("EQUATION_POSTCONDITION_FAILED", "A requested equation or rebuild did not complete validly.")
         broken = _feature_errors(model)
@@ -801,7 +924,8 @@ def delete_equation(session, equation):
         matches = [index] if 0 <= index < len(snapshot) else []
     else:
         wanted = _text(equation, "Equation name").strip('"')
-        matches = [i for i, value in enumerate(snapshot) if _equation_lhs(value) == wanted]
+        matches = [i for i, value in enumerate(snapshot)
+                   if not _equation_disabled(value) and _equation_lhs(value) == wanted]
     if len(matches) != 1:
         raise CadError("EQUATION_NOT_UNIQUE", "Supply one exact left-side name or list index.")
     index = matches[0]
@@ -820,16 +944,31 @@ def delete_equation(session, equation):
             "rebuild_ok": rebuilt, "broken_features": []}
 
 
-def delete_feature(session, name, with_children=False, with_equations=False, dry_run=False):
-    if any(type(v) is not bool for v in (with_children, with_equations, dry_run)):
+def _absorbed(feature):
+    """Names of the subfeatures, such as a boss's sketch, at any depth."""
+    names, todo = [], [feature]
+    while todo:
+        child = binding.wrap(todo.pop(0).GetFirstSubFeature(), "IFeature")
+        while child is not None:
+            if str(child.Name) in names or len(names) >= 20000:
+                raise CadError("FEATURE_HISTORY_INVALID", "Subfeature traversal is cyclic.")
+            names.append(str(child.Name))
+            todo.append(child)
+            child = binding.wrap(child.GetNextSubFeature(), "IFeature")
+    return names
+
+
+def delete_feature(session, name, with_children=False, with_equations=False, dry_run=False, with_absorbed=True):
+    if any(type(v) is not bool for v in (with_children, with_equations, dry_run, with_absorbed)):
         raise CadError("INVALID_ARGUMENT", "Delete options must be boolean.")
     feature = _feature(session, name)
     descendants = _array(feature.GetChildren(), "dependent features")
     equations = list_equations(session)["equations"]
     affected_names = {str(feature.Name), *[str(binding.wrap(f, "IFeature").Name) for f in descendants]}
-    referenced = [entry for entry in equations if any("@" + value + '"' in entry["equation"] for value in affected_names)]
+    referenced = [entry for entry in equations if not entry["disabled"] and any("@" + value + '"' in entry["equation"] for value in affected_names)]
     plan = {"ok": True, "dry_run": dry_run, "feature": name,
             "children": [str(binding.wrap(f, "IFeature").Name) for f in descendants],
+            "absorbed": _absorbed(feature) if with_absorbed else [],
             "referencing_equations": referenced}
     if dry_run:
         return plan
@@ -847,7 +986,8 @@ def delete_feature(session, name, with_children=False, with_equations=False, dry
                 raise CadError("EQUATION_DELETE_FAILED", "A referenced equation could not be removed.")
         model.ClearSelection2(True)
         _select(session, feature)
-        if not _extension(model).DeleteSelection2(2 | (1 if with_children else 0)):
+        if not _extension(model).DeleteSelection2(
+                (DELETE_ABSORBED if with_absorbed else 0) | (DELETE_CHILDREN if with_children else 0)):
             raise CadError("FEATURE_DELETE_FAILED", "The native API refused feature deletion.")
     except Exception as exc:
         rollback = _restore_equations(manager, equation_snapshot) if referenced else {"attempted": False, "verified": True}

@@ -9,7 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import math
 
-from . import binding, preference_guard
+from . import binding, preference_guard, topology
 from .errors import CadError
 
 
@@ -101,12 +101,43 @@ def _feature(session, name):
     return binding.wrap(feature, "IFeature")
 
 
-def _face(session, reference, xyz=None):
+def _face_under(session, reference, xyz, *, over_void=False):
+    """The one of several coplanar faces that a direction alias and a model point mean."""
+    ranked = []
+    for index, raw in enumerate(topology.outermost_faces(session, reference)):
+        face = binding.wrap(raw, "IFace2")
+        if over_void:
+            # A hole already cut there leaves the point on no face at all.
+            above = _surface_point(face, xyz, allow_over_void=True)
+            closest = [number(v, "projected face point")*1000 for v in
+                       face.GetClosestPointOn(*_native_point(above))[:3]]
+            ranked.append((_norm(_sub(closest, above)), index, face))
+            continue
+        try:
+            _surface_point(face, xyz)
+        except CadError as exc:
+            if exc.code != "POINT_OUTSIDE_FACE":
+                raise
+        else:
+            ranked.append((0., index, face))
+    if not ranked:
+        raise CadError("POINT_OUTSIDE_FACE", f"The supplied point lies on none of the faces that {reference!r} matches.")
+    if len(ranked) > 1 and not over_void:
+        raise CadError("ENTITY_AMBIGUOUS", "The supplied point lies on the border of several matching faces; use a face ID.")
+    return min(ranked)[2]
+
+
+def _face(session, reference, xyz=None, *, over_void=False):
     # These APIs accept a center displaced along the support normal (add_hole
     # does not even have a Z argument). Select the requested face first; bounded
     # projection below validates its tangential position. Explicit point
     # references still retain the topology resolver's own distance check.
-    face = session.resolve_face(reference)
+    try:
+        face = session.resolve_face(reference)
+    except CadError as exc:
+        if exc.code != "ENTITY_AMBIGUOUS" or xyz is None or topology._direction(reference) not in topology.AXES:
+            raise
+        face = _face_under(session, reference, xyz, over_void=over_void)
     surface = binding.wrap(face.GetSurface(), "ISurface")
     is_plane = surface.IsPlane() if callable(getattr(surface, "IsPlane", None)) else surface.IsPlane
     if not is_plane:
@@ -257,8 +288,55 @@ def _clean_points(values, *, closed=True, dimensions=(2, 3)):
     return result
 
 
+def _flat(points):
+    """2D view of coplanar points: 3D ones lose the axis their plane faces most."""
+    if len(points[0]) == 2:
+        return points
+    best = [0., 0., 0.]
+    u = _sub(points[1], points[0])
+    for other in points[2:]:
+        v = _sub(other, points[0])
+        normal = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
+        if _norm(normal) > _norm(best):
+            best = normal
+    drop = max(range(3), key=lambda axis: abs(best[axis]))
+    return [[value for axis, value in enumerate(p) if axis != drop] for p in points]
+
+
+def _crossing(points):
+    """Indices of two edges of a closed polygon that cross in their interiors, or None."""
+    def side(a, b, c):
+        ab = _sub(b, a)
+        distance = (ab[0]*(c[1]-a[1])-ab[1]*(c[0]-a[0]))/_norm(ab) if _norm(ab) > EPS else 0.
+        return 0 if abs(distance) <= 1e-6 else math.copysign(1, distance)
+
+    ends = [(a, b, i) for i, (a, b) in enumerate(zip(points, points[1:]+points[:1]))]
+    ends.sort(key=lambda edge: min(edge[0][0], edge[1][0]))
+    active = []
+    for a, b, i in ends:
+        left, low, high = min(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1])
+        active = [edge for edge in active if max(edge[0][0], edge[1][0]) >= left]
+        for c, d, j in active:
+            if (min(c[1], d[1]) <= high and max(c[1], d[1]) >= low
+                    and side(a, b, c)*side(a, b, d) < 0 and side(c, d, a)*side(c, d, b) < 0):
+                return sorted((i, j))
+        active.append((a, b, i))
+    return None
+
+
+def _profile_points(values, *, dimensions=(2, 3)):
+    """Vertices of a closed straight-edged profile that does not cross itself."""
+    points = _clean_points(values, dimensions=dimensions)
+    crossing = _crossing(_flat(points)) if len(points) <= 1000 else None
+    if crossing:
+        raise CadError("SELF_INTERSECTING_PROFILE",
+                       "Two edges of the closed profile cross; list its vertices in order around the outline.",
+                       crossing_edges=crossing, mutation_started=False)
+    return points
+
+
 def rotated_points(points_mm, rotate_deg=0, about_mm=None):
-    points = _clean_points(points_mm)
+    points = _profile_points(points_mm)
     angle = math.radians(number(rotate_deg, "rotate_deg"))
     if not angle:
         return points
@@ -287,16 +365,19 @@ def rounded_polyline(points, radii=None, *, closed=True):
     incoming, outgoing, trim, mids = [], [], [], []
     for i, vertex in enumerate(values):
         radius = radii[i]
+        if radius:
+            a = _unit(_sub(values[i-1], vertex))
+            b = _unit(_sub(values[(i+1) % count], vertex))
+            angle = math.acos(max(-1., min(1., _dot(a, b))))
+            if math.pi-angle <= 1e-7:
+                radius = 0.  # Straight through: there is no corner to round.
         if radius == 0:
             incoming.append(vertex)
             outgoing.append(vertex)
             trim.append(0.)
             mids.append(None)
             continue
-        a = _unit(_sub(values[i-1], vertex))
-        b = _unit(_sub(values[(i+1) % count], vertex))
-        angle = math.acos(max(-1., min(1., _dot(a, b))))
-        if angle <= 1e-7 or math.pi-angle <= 1e-7:
+        if angle <= 1e-7:
             raise CadError("INVALID_RADIUS", "A rounded corner must have a genuine, non-reversing turn.")
         distance = radius/math.tan(angle/2)
         center = _add(vertex, _scale(_unit(_add(a, b)), radius/math.sin(angle/2)))
@@ -638,7 +719,7 @@ def add_extruded_spline(session, points_mm, depth_mm, name="Spline"):
 
 
 def add_revolved_profile(session, profile_mm, angle_deg=360., name="Revolve", corner_radii_mm=None, axis_mm=None):
-    points = _clean_points(profile_mm, dimensions=(2,))
+    points = _profile_points(profile_mm, dimensions=(2,))
     angle = number(angle_deg, "angle_deg", positive=True)
     if angle > 360:
         raise CadError("INVALID_ARGUMENT", "Revolve angle cannot exceed 360 degrees.")
@@ -702,7 +783,7 @@ def _profile_sketch(session, profile, support):
             raise CadError("INVALID_ARGUMENT", "A round loft section requires center_mm and diameter_mm.")
         feature, _, _ = _circle_sketch(session, profile["diameter_mm"], point(profile["center_mm"], dimensions=(2,)), support)
         return feature
-    points = _clean_points(profile)
+    points = _profile_points(profile)
     with _sketch(session, support) as (_, manager, sketch, feature):
         sketch_polyline(manager, [_local(session, sketch, p) for p in points])
     return feature
@@ -738,7 +819,7 @@ def add_lofted_solid(session, profiles_mm, heights_mm, name="Loft"):
             point(profile["center_mm"], dimensions=(2,))
             number(profile["diameter_mm"], "diameter_mm", positive=True)
         else:
-            _clean_points(profile)
+            _profile_points(profile)
     sections = [_profile_sketch(session, profile, _offset_plane(session, height))
                 for profile, height in zip(profiles_mm, heights)]
     return loft_sketches(session, [str(feature.Name) for feature in sections], name)
@@ -803,9 +884,9 @@ def add_swept_pipe(session, path_mm, diameter_mm, bend_radius_mm=0., name="Pipe"
 
 
 def add_swept_profile(session, profile_mm, path_mm, bend_radius_mm=0., name="Sweep", corner_radii_mm=None):
-    profile = _clean_points(profile_mm, dimensions=(2,))
+    profile = _profile_points(profile_mm, dimensions=(2,))
     rounded_polyline(profile, corner_radii_mm)
-    path, segments, _ = _path_sketch(session, path_mm, bend_radius_mm)
+    path, segments, path_points = _path_sketch(session, path_mm, bend_radius_mm)
     model = session._require_part()
     first = binding.wrap(segments[0], "ISketchLine")
     endpoint = binding.wrap(first.GetStartPoint2(), "ISketchPoint")
@@ -813,8 +894,10 @@ def add_swept_profile(session, profile_mm, path_mm, bend_radius_mm=0., name="Swe
     _select(session, segments[0])
     _select(session, endpoint, mark=1, append=True)
     plane = _reference_plane(session, 2, 0., 4, 0., 0, 0.)
-    with _sketch(session, plane) as (_, manager, _, profile_feature):
-        sketch_polyline(manager, profile, corner_radii_mm=corner_radii_mm)
+    with _sketch(session, plane) as (_, manager, sketch, profile_feature):
+        # The sketch origin is the model origin projected onto the plane, not the path start.
+        start = _local(session, sketch, path_points[0], project=True)
+        sketch_polyline(manager, [_add(p, start) for p in profile], corner_radii_mm=corner_radii_mm)
     return _sweep(session, path, profile_feature, name=name)
 
 
@@ -826,7 +909,7 @@ def _face_circle(session, diameter_mm, face, xyz, *, depth_mm=None, height_mm=No
         number(depth_mm, "depth_mm", positive=True)
     if height_mm is not None:
         number(height_mm, "height_mm", positive=True)
-    support = _face(session, face, xyz)
+    support = _face(session, face, xyz, over_void=_over_void)
     projected = _surface_point(support, xyz, allow_over_void=_over_void)
     feature, dimensions, references = _circle_sketch(session, diameter_mm, projected, support, from_edges=from_edges)
     result = _extrude(session, feature, height_mm if height_mm is not None else depth_mm,
@@ -973,7 +1056,7 @@ def cut_slot(session, length_mm, width_mm, x_mm, y_mm, angle_deg=0., depth_mm=No
     half = (length-width)/2
     offset = [half*math.cos(angle), half*math.sin(angle)]
     pieces = slot_outline(_sub(center, offset), _add(center, offset), width)
-    support = _face(session, "+z")
+    support = _face(session, "+z", [*center, 0.])
     with _sketch(session, support) as (_, manager, sketch, feature):
         # Public coordinates for this primitive remain XY model coordinates.
         projected = []
@@ -1037,11 +1120,15 @@ def add_sketch(session, plane, start_mm, segments, name=None):
         kind = next(iter(kinds))
         if "tangent" in item and type(item["tangent"]) is not bool:
             raise CadError("INVALID_ARGUMENT", "tangent must be boolean when supplied.")
+        if item.get("tangent") and pieces and pieces[-1]["kind"] == "spline":
+            raise CadError("SPLINE_TANGENCY_UNSUPPORTED", "The end tangent of a spline is unknown before SOLIDWORKS "
+                           "solves it; leave out tangent=true directly after a spline.", mutation_started=False)
         if "through" in item and kind != "arc":
             raise CadError("INVALID_ARGUMENT", "Only an arc accepts a through-point.")
         if kind == "spline":
             if item.get("tangent"):
-                raise CadError("SPLINE_TANGENCY_UNSUPPORTED", "Interpolated spline segments do not support an explicit tangent constraint.")
+                raise CadError("SPLINE_TANGENCY_UNSUPPORTED", "Interpolated spline segments do not support an explicit tangent constraint.",
+                               mutation_started=False)
             pts = [current]+[point(p, "spline point", (2,)) for p in item[kind]]
             _clean_points(pts, closed=False)
             pieces.append({"kind": "spline", "points": pts})
