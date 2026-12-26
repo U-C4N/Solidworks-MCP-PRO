@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from solidworks_mcp_pro.native import binding, documents as d, session as native_session
+from solidworks_mcp_pro import camera_bridge
+from solidworks_mcp_pro.native import binding, documents as d, preference_guard, session as native_session
 from solidworks_mcp_pro.native.errors import CadError
 from solidworks_mcp_pro.native.session import NativeSession
 
@@ -435,6 +436,68 @@ def couple_stl_preferences(app, *, quality=3, units=2):
     app.SetUserPreferenceIntegerValue = setter
     app.SetUserPreferenceDoubleValue = setter
     return events, presets
+
+
+STL_NUMBERS = {'swSTLBinaryFormat': 69, 'swSTLDontTranslateToPositive': 70, 'swExportStlUnits': 211,
+               'swSTLComponentsIntoOneFile': 72, 'swSTLCheckForInterference': 73, 'swSTLPreview': 74,
+               'swSTLShowInfoOnSave': 75, 'swSTLDeviation': 76, 'swSTLAngleTolerance': 77, 'swSTLQuality': 78}
+
+
+def test_a_crash_during_an_stl_export_is_repaired_on_the_next_attach(cad, tmp_path, monkeypatch):
+    session, app, model = cad
+    session._ensure()
+    monkeypatch.setattr(binding, 'constant', lambda name: {**NATIVE_ENUMS, **STL_NUMBERS}.get(name, name))
+    toggles = {69, 70, 72, 73, 74, 75}
+    app.preferences = {number: False if number in toggles else 1 for number in STL_NUMBERS.values()}
+    app.preferences.update({76: .001, 77: .5})
+    original, write = dict(app.preferences), app._set_preference
+    setters = ('SetUserPreferenceToggle', 'SetUserPreferenceIntegerValue', 'SetUserPreferenceDoubleValue')
+    writes = []
+
+    def crash(key, value):
+        writes.append(key)
+        if len(writes) > 1:
+            raise RuntimeError('SOLIDWORKS is gone')
+        assert len(preference_guard.pending()) == 10
+        return write(key, value)
+    for name in setters:
+        setattr(app, name, crash)
+    with pytest.raises(CadError) as caught:
+        d.export(session, str(tmp_path / 'mesh.stl'))
+    assert caught.value.code == 'EXPORT_SETTINGS_RESTORE_FAILED'
+    assert app.preferences != original and len(preference_guard.pending()) == 10
+    for name in setters:
+        setattr(app, name, write)
+    NativeSession(app)._ensure()
+    assert app.preferences == original and preference_guard.pending() == []
+
+
+def test_screenshot_sets_plane_display_through_the_document_extension(cad, tmp_path, monkeypatch):
+    from PIL import Image
+    session, app, model = cad
+    flags, calls = {'swDisplayPlanes': True, 'swDisplayAxes': False}, []
+
+    def setter(key, option, value):
+        calls.append((key, option, value))
+        flags[key] = value
+        return True
+    model.Extension = SimpleNamespace(
+        GetUserPreferenceToggle=lambda key, option: flags[key] if option == 'swDetailingNoOptionSpecified' else None,
+        SetUserPreferenceToggle=setter)
+    monkeypatch.setattr(camera_bridge, '_state', lambda document: {})
+    monkeypatch.setattr(camera_bridge, '_restore', lambda *args: {'verified': True})
+    monkeypatch.setattr(Document, 'ActiveView', SimpleNamespace(FrameWidth=80, FrameHeight=70))
+    model.ShowNamedView2 = lambda name, view: None
+    model.ViewZoomtofit2 = model.GraphicsRedraw2 = lambda: None
+
+    def save(path, width, height):
+        assert flags == {'swDisplayPlanes': False, 'swDisplayAxes': False}
+        Image.new('RGB', (width, height), 'navy').save(path)
+        return True
+    model.SaveBMP = save
+    assert d.screenshot(session, str(tmp_path / 'view.png'))['size_px'] == [80, 70]
+    assert flags == {'swDisplayPlanes': True, 'swDisplayAxes': False}
+    assert {option for _, option, _ in calls} == {'swDetailingNoOptionSpecified'}
 
 
 @pytest.mark.parametrize('path', ['', None, '\x00', '\\\\server\\part.sldprt'])

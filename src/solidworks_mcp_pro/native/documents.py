@@ -1,13 +1,14 @@
 """Independent native document, export, drawing and viewport operations."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import math
 import os
 from pathlib import Path
 from uuid import uuid4
 
-from . import binding, message_filter, ENGINE_ID
+from . import binding, message_filter, preference_guard, ENGINE_ID
 from .errors import CadError
 from .session import DISCONNECT_CODES, UNMEASURABLE_CODES, feature_walk, reverted, same_object
 
@@ -15,6 +16,12 @@ _SAVE_AS_SILENT, _SAVE_AS_COPY = 1, 2  # swSaveAsOptions_Silent, swSaveAsOptions
 _PROPERTY_TEXT, _PROPERTY_REPLACE = 30, 2  # swCustomInfoText, swCustomPropertyReplaceValue
 _PROPERTY_MISSING = 1  # swCustomInfoGetResult_NotPresent
 MAX_PROPERTIES = 64
+# Changed for one STL or 3MF export; in the order in which they are restored.
+_STL_PREFERENCES = (
+    ("toggle", "swSTLBinaryFormat"), ("toggle", "swSTLDontTranslateToPositive"), ("integer", "swExportStlUnits"),
+    ("toggle", "swSTLComponentsIntoOneFile"), ("toggle", "swSTLCheckForInterference"), ("toggle", "swSTLPreview"),
+    ("toggle", "swSTLShowInfoOnSave"), ("double", "swSTLDeviation"), ("double", "swSTLAngleTolerance"),
+    ("integer", "swSTLQuality"))
 
 
 def _file(path, suffix=None, *, exists=False):
@@ -463,85 +470,52 @@ def export(session, path, file_format=None, quality="fine", deviation_mm=None, a
         raise CadError("INVALID_ARGUMENT", "Custom tessellation deviation must be positive finite mm.")
     if angle_deg is not None and (type(angle_deg) not in (int, float) or not math.isfinite(angle_deg) or not 0 < angle_deg < 180):
         raise CadError("INVALID_ARGUMENT", "Custom tessellation angle must be between 0 and 180 degrees.")
-    app, saved = session._ensure(), []
-    preferences_started = False
+    app = session._ensure()
     previous_files = _stl_files(target.parent) if per_component else {}
     original_path = str(model.GetPathName())
-    def preference(kind, name, value):
-        getter, setter, key, _, _ = next(record for record in saved if record[4] == name)
-        if getter(key) != value:
-            setter(key, value)
-        if getter(key) != value:
+    # Preset quality and tolerance setters can change one another, so the whole
+    # group is captured, recorded and restored, tolerances before quality.
+    settings = [(kind, binding.constant(name), name) for kind, name in _STL_PREFERENCES] \
+        if target.suffix.lower() in {".stl", ".3mf"} else []
+    keys = {name: (kind, key) for kind, key, name in settings}
+
+    def preference(name, value):
+        kind, key = keys[name]
+        if preference_guard.read(app, kind, key) != value:
+            preference_guard.write(app, kind, key, value)
+        if preference_guard.read(app, kind, key) != value:
             raise CadError("EXPORT_PREFERENCE_REJECTED", f"Native export preference {name} was not retained.")
-    result, failure = None, None
     try:
-        if target.suffix.lower() in {".stl", ".3mf"}:
-            # Preset quality and tolerance setters can change one another.
-            # Capture the complete state before the first native write, even
-            # for tolerances not explicitly supplied by this export request.
-            settings = [("Toggle", "swSTLBinaryFormat"), ("Toggle", "swSTLDontTranslateToPositive"),
-                ("IntegerValue", "swExportStlUnits"), ("Toggle", "swSTLComponentsIntoOneFile"),
-                ("Toggle", "swSTLCheckForInterference"), ("Toggle", "swSTLPreview"),
-                ("Toggle", "swSTLShowInfoOnSave"), ("DoubleValue", "swSTLDeviation"),
-                ("DoubleValue", "swSTLAngleTolerance"), ("IntegerValue", "swSTLQuality")]
-            snapshot = []
-            for kind, name in settings:
-                key = binding.constant(name)
-                getter = getattr(app, "GetUserPreference" + kind)
-                setter = getattr(app, "SetUserPreference" + kind)
-                snapshot.append((getter, setter, key, getter(key), name))
-            saved = snapshot
-            preferences_started = True
-            preference("Toggle", "swSTLBinaryFormat", True)
-            preference("Toggle", "swSTLDontTranslateToPositive", True)
-            preference("IntegerValue", "swExportStlUnits", binding.constant("swMM"))
-            custom = deviation_mm is not None or angle_deg is not None
-            preference("IntegerValue", "swSTLQuality", binding.constant(
-                "swSTLQuality_Custom" if custom else "swSTLQuality_Fine" if quality == "fine" else "swSTLQuality_Coarse"))
-            preference("Toggle", "swSTLComponentsIntoOneFile", not per_component)
-            if custom:
-                previous = {record[4]: record[3] for record in saved}
-                preference("DoubleValue", "swSTLDeviation", deviation_mm / 1000 if deviation_mm is not None
-                           else previous["swSTLDeviation"])
-                preference("DoubleValue", "swSTLAngleTolerance", math.radians(angle_deg) if angle_deg is not None
-                           else previous["swSTLAngleTolerance"])
-                preference("IntegerValue", "swSTLQuality", binding.constant("swSTLQuality_Custom"))
-        # SOLIDWORKS names the component files itself and may write none at target.
-        result = _save_native(model, target, require_identity=False, evidence=not per_component)
-        files = [target] if not per_component else sorted(
-            file for file, state in _stl_files(target.parent).items() if previous_files.get(file) != state)
-        if not files:
-            raise CadError("NATIVE_FILE_OUTPUT_MISSING", "Component export wrote no STL file.")
-        if str(model.GetPathName()) != original_path:
-            raise CadError("EXPORT_SOURCE_IDENTITY_CHANGED", "Native export unexpectedly changed the source document path.",
-                           original_path=original_path, current_path=str(model.GetPathName()),
-                           outcome_may_be_indeterminate=True)
-        result.update(files=[_evidence(file) for file in files], saved_model=False,
-                      frame="active_model", source_path_unchanged=True)
-    except Exception as exc:
-        failure = exc
-    finally:
-        restoration = []
-        # The snapshot order restores tolerances before quality. Verify only
-        # after all coupled writes, since a later native setter can invalidate
-        # an earlier setting that initially read back correctly.
-        for getter, setter, key, before, name in saved if preferences_started else ():
-            try:
-                if getter(key) != before:
-                    setter(key, before)
-            except Exception as exc:
-                restoration.append(f"{name}: {exc}")
-        for getter, _setter, key, before, name in saved if preferences_started else ():
-            try:
-                if getter(key) != before:
-                    raise RuntimeError(f"{name}: expected {before!r}, native readback {getter(key)!r}")
-            except Exception as exc:
-                restoration.append(str(exc))
-        if restoration:
-            raise CadError("EXPORT_SETTINGS_RESTORE_FAILED", "; ".join(restoration),
-                           failure=str(failure) if failure else None, outcome_may_be_indeterminate=True)
-    if failure:
-        raise failure
+        with preference_guard.temporary(app, settings) if settings else nullcontext() as previous:
+            if settings:
+                preference("swSTLBinaryFormat", True)
+                preference("swSTLDontTranslateToPositive", True)
+                preference("swExportStlUnits", binding.constant("swMM"))
+                custom = deviation_mm is not None or angle_deg is not None
+                preference("swSTLQuality", binding.constant(
+                    "swSTLQuality_Custom" if custom else "swSTLQuality_Fine" if quality == "fine" else "swSTLQuality_Coarse"))
+                preference("swSTLComponentsIntoOneFile", not per_component)
+                if custom:
+                    preference("swSTLDeviation", deviation_mm / 1000 if deviation_mm is not None
+                               else previous[keys["swSTLDeviation"]])
+                    preference("swSTLAngleTolerance", math.radians(angle_deg) if angle_deg is not None
+                               else previous[keys["swSTLAngleTolerance"]])
+                    preference("swSTLQuality", binding.constant("swSTLQuality_Custom"))
+            # SOLIDWORKS names the component files itself and may write none at target.
+            result = _save_native(model, target, require_identity=False, evidence=not per_component)
+            files = [target] if not per_component else sorted(
+                file for file, state in _stl_files(target.parent).items() if previous_files.get(file) != state)
+            if not files:
+                raise CadError("NATIVE_FILE_OUTPUT_MISSING", "Component export wrote no STL file.")
+            if str(model.GetPathName()) != original_path:
+                raise CadError("EXPORT_SOURCE_IDENTITY_CHANGED", "Native export unexpectedly changed the source document path.",
+                               original_path=original_path, current_path=str(model.GetPathName()),
+                               outcome_may_be_indeterminate=True)
+            result.update(files=[_evidence(file) for file in files], saved_model=False,
+                          frame="active_model", source_path_unchanged=True)
+    except preference_guard.PreferenceRestoreError as exc:
+        raise CadError("EXPORT_SETTINGS_RESTORE_FAILED", str(exc),
+                       failure=str(exc.failure) if exc.failure else None, outcome_may_be_indeterminate=True) from exc
     return result
 
 
@@ -559,13 +533,15 @@ def screenshot(session, path, view="iso", zoom_mm=None, show_planes=False, from_
                 or any(type(v) not in (int, float) or not math.isfinite(v) for p in zoom_mm for v in p)):
             raise CadError("INVALID_ARGUMENT", "zoom_mm requires two finite 3D corner points in mm.")
     snapshot = _state(model)
+    extension = binding.wrap(model.Extension, "IModelDocExtension")
+    option = binding.constant("swDetailingNoOptionSpecified")
     flags, image_file, result, failure = [], target.parent / (uuid4().hex + ".bmp"), None, None
     try:
         for name in ("swDisplayPlanes", "swDisplayAxes"):
             key = binding.constant(name)
-            before = bool(model.GetUserPreferenceToggle(key))
+            before = bool(extension.GetUserPreferenceToggle(key, option))
             flags.append((key, before))
-            model.SetUserPreferenceToggle(key, show_planes)
+            extension.SetUserPreferenceToggle(key, option, show_planes)
         if from_dir is not None:
             orientation = view_rotation(from_dir)
             binding.wrap(model.ActiveView, "IModelView").Orientation3 = _math_object(app, "transform", [*orientation, 0, 0, 0, 1, 0, 0, 0])
@@ -592,8 +568,8 @@ def screenshot(session, path, view="iso", zoom_mm=None, show_planes=False, from_
     finally:
         restored = _restore(app, model, snapshot)
         for key, value in reversed(flags):
-            model.SetUserPreferenceToggle(key, value)
-            if bool(model.GetUserPreferenceToggle(key)) != value:
+            extension.SetUserPreferenceToggle(key, option, value)
+            if bool(extension.GetUserPreferenceToggle(key, option)) != value:
                 restored["verified"] = False
         if image_file.is_file() and image_file.parent == target.parent:
             image_file.unlink()

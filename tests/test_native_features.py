@@ -7,8 +7,9 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from solidworks_mcp_pro.native import features as f
+from solidworks_mcp_pro.native import features as f, preference_guard
 from solidworks_mcp_pro.native.errors import CadError
+from solidworks_mcp_pro.native.session import NativeSession
 
 
 class Dimension:
@@ -795,6 +796,27 @@ def test_material_folder_restoration_failure_can_never_return_success(session, t
             pass
     assert caught.value.code == "MATERIAL_FOLDER_RESTORATION_FAILED"
     assert caught.value.details["outcome_may_be_indeterminate"] is True
+
+
+def test_a_crash_with_a_temporary_material_folder_is_repaired_on_the_next_attach(session, tmp_path):
+    original = session.material_folders
+    setter = session.app.SetUserPreferenceStringValue
+
+    def gone(preference, value):
+        raise RuntimeError("SOLIDWORKS is gone")
+
+    with pytest.raises(CadError) as caught:
+        with f._material_database_folder(session, tmp_path / "material.sldmat"):
+            assert session.material_folders != original
+            session.app.SetUserPreferenceStringValue = gone
+            raise RuntimeError("crash")
+    assert caught.value.code == "MATERIAL_FOLDER_RESTORATION_FAILED"
+    assert caught.value.details["original_error"] == "crash"
+    assert [(entry["kind"], entry["id"], entry["original"]) for entry in preference_guard.pending()] == [
+        ("string", 28, original)]
+    session.app.SetUserPreferenceStringValue = setter
+    NativeSession(session.app)._ensure()
+    assert session.material_folders == original and preference_guard.pending() == []
 
 
 def test_material_with_multiple_configurations_uses_actual_active_configuration(session, tmp_path):

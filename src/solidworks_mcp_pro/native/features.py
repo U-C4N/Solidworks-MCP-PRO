@@ -15,7 +15,7 @@ import re
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
-from . import binding, topology
+from . import binding, preference_guard, topology
 from .errors import CadError
 from .session import reverted
 
@@ -1383,30 +1383,32 @@ def _material_database_folder(session, path):
     requested = previous + (";" if previous and not previous.endswith(";") else "") + folder
     failure = None
     try:
-        # Register restoration before the setter: a COM setter can change its
+        # Restoration is registered before the setter: a COM setter can change its
         # target and still raise, which must not leak a global preference change.
-        try:
-            applied = app.SetUserPreferenceStringValue(28, requested)
-            retained = app.GetUserPreferenceStringValue(28)
-            if applied is False or not isinstance(retained, str) or _folder_key(folder) not in {
-                    _folder_key(entry) for entry in retained.split(";") if entry}:
-                raise CadError("MATERIAL_FOLDER_REGISTRATION_FAILED", "The native material database folder was not retained.")
-            # Updating the folder string alone does not refresh the native
-            # material catalogue; this query triggers discovery of our file.
-            app.GetMaterialDatabases()
-        except CadError:
-            raise
-        except Exception as exc:
-            raise CadError("MATERIAL_FOLDER_REGISTRATION_FAILED", str(exc)) from exc
-        yield
+        with preference_guard.temporary(app, [("string", 28, "swFileLocationsMaterialDatabases")]):
+            try:
+                applied = app.SetUserPreferenceStringValue(28, requested)
+                retained = app.GetUserPreferenceStringValue(28)
+                if applied is False or not isinstance(retained, str) or _folder_key(folder) not in {
+                        _folder_key(entry) for entry in retained.split(";") if entry}:
+                    raise CadError("MATERIAL_FOLDER_REGISTRATION_FAILED",
+                                   "The native material database folder was not retained.")
+                # Updating the folder string alone does not refresh the native
+                # material catalogue; this query triggers discovery of our file.
+                app.GetMaterialDatabases()
+            except CadError:
+                raise
+            except Exception as exc:
+                raise CadError("MATERIAL_FOLDER_REGISTRATION_FAILED", str(exc)) from exc
+            yield
     except BaseException as exc:
         failure = exc
         raise
     finally:
         try:
-            app.SetUserPreferenceStringValue(28, previous)
-            if app.GetUserPreferenceStringValue(28) != previous:
-                raise RuntimeError("Native material directory readback differs from its original setting.")
+            if isinstance(failure, preference_guard.PreferenceRestoreError):
+                unrestored, failure = failure, failure.failure
+                raise unrestored
             app.GetMaterialDatabases()
         except Exception as exc:
             raise CadError("MATERIAL_FOLDER_RESTORATION_FAILED", str(exc),

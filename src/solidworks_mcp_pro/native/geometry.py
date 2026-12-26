@@ -522,36 +522,21 @@ def add_extruded_profile_on_plane(session, points_mm, plane, depth_mm, reverse=F
                            draft_deg=draft_deg, merge=merge, corner_radii_mm=corner_radii_mm)
 
 
-def _preference_marker(action, *args):
-    # The marker is a crash safeguard only; an unwritable state folder must not
-    # block dimensioning or turn a verified restore into a failure.
-    try:
-        action(*args)
-    except OSError:
-        pass
-
-
 @contextmanager
 def _dimension_input(session):
     app = session._ensure()
-    previous = bool(app.GetUserPreferenceToggle(10))  # swInputDimValOnCreate
-    if previous:
-        # The toggle persists in the registry: record it first so a session
-        # started after a crash can switch the dialog back on.
-        _preference_marker(preference_guard.mark, 10, True)
-        app.SetUserPreferenceToggle(10, False)
-        if bool(app.GetUserPreferenceToggle(10)):
-            _preference_marker(preference_guard.clear, 10)
-            raise CadError("DIMENSION_PROMPT_CONTROL_FAILED", "Cannot temporarily disable the dimension-value dialog.")
-    try:
+    if not preference_guard.read(app, "toggle", 10):  # swInputDimValOnCreate
         yield
-    finally:
-        if previous:
-            app.SetUserPreferenceToggle(10, True)
-            if not bool(app.GetUserPreferenceToggle(10)):
-                raise CadError("DIMENSION_PROMPT_RESTORE_FAILED", "The dimension input preference could not be restored.",
-                               outcome_may_be_indeterminate=True)
-            _preference_marker(preference_guard.clear, 10)
+        return
+    try:
+        with preference_guard.temporary(app, [("toggle", 10, "swInputDimValOnCreate")]):
+            preference_guard.write(app, "toggle", 10, False)
+            if preference_guard.read(app, "toggle", 10):
+                raise CadError("DIMENSION_PROMPT_CONTROL_FAILED", "Cannot temporarily disable the dimension-value dialog.")
+            yield
+    except preference_guard.PreferenceRestoreError as exc:
+        raise CadError("DIMENSION_PROMPT_RESTORE_FAILED", "The dimension input preference could not be restored.",
+                       outcome_may_be_indeterminate=True) from exc
 
 
 def _named_dimension(session, model, entity, value_mm, position, name):

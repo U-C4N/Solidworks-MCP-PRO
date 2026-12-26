@@ -197,7 +197,7 @@ class NativeSession:
             self._preferences_checked = True
             try:
                 preference_guard.restore_pending(self._sw)
-                self.preference_restore_error = None
+                self.preference_restore_error = preference_guard.unrestored(self._sw)
             except Exception as exc:
                 self.preference_restore_error = str(exc)
         return self._sw

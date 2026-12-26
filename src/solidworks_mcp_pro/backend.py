@@ -290,6 +290,17 @@ class NativeBackend:
                 session._command_in_progress(previous)
         return await self._workflow_native(run)
 
+    async def settings(self, action: str, **options) -> dict:
+        """Read, change or restore SOLIDWORKS settings; see settings.run_settings."""
+        def run():
+            from .settings import run_settings
+            annotate_current(label=f"settings.{action}")
+            return run_settings(self.runtime._session, action, **options)
+        try:
+            return await self._workflow_native(run)
+        except CadError as exc:
+            return exc.result()
+
     async def design_validate(self, **kwargs) -> dict:
         """Read exact active geometry without activating, rebuilding or saving."""
         def run():

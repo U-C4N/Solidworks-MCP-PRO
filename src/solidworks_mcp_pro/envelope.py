@@ -69,6 +69,16 @@ HINTS: dict[str, str] = {
     "CAD_POSTCONDITION_FAILED": (
         "Inspect the document state, undo any partial change if needed, and adjust the request."
     ),
+    "SETTING_NOT_RETAINED": (
+        "See rollback for the other values of this call; leave this setting out or change it in SOLIDWORKS."
+    ),
+    "SETTING_PENDING_RESTORE": (
+        "Restart this server with SOLIDWORKS open so that it restores the earlier value, then try again."
+    ),
+    "SETTING_UNSUPPORTED": "Leave out the settings named in keys; this SOLIDWORKS version does not have them.",
+    "SETTINGS_BACKUP_INVALID": "Choose another backup from pro_settings action=backups.",
+    "SETTINGS_BACKUP_NOT_FOUND": "Use a backup_id from pro_settings action=backups.",
+    "SETTINGS_BACKUP_FAILED": "Make the state folder writable; settings are changed only after a backup.",
     "DRAWING_ISOMETRIC_UNAVAILABLE": (
         "Insert a named view such as front, top or right instead of the isometric view."
     ),
@@ -108,6 +118,11 @@ PRE_MUTATION: frozenset[str] = frozenset(
         "OUTPUT_REUSED",
         "WORKER_CLOSED",
         "UNSAVED_CHANGES_PRESENT",
+        "SETTING_PENDING_RESTORE",
+        "SETTING_UNSUPPORTED",
+        "SETTINGS_BACKUP_INVALID",
+        "SETTINGS_BACKUP_NOT_FOUND",
+        "SETTINGS_BACKUP_FAILED",
         "SOLIDWORKS_NOT_ATTACHABLE",
         "VISUALIZE_RENDERER_BUSY",
         "RENDERER_BUSY",
