@@ -1,4 +1,5 @@
 """Document ownership, file evidence and restoration against offline native doubles."""
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1386,8 +1387,10 @@ def test_close_of_a_component_leaves_the_assembly_and_its_hidden_parts_alone(cad
     assembly.Visible = True
     parts = [HiddenComponent(app, f'Part{i}', path=tmp_path / f'part{i}.sldprt') for i in range(5)]
     foreign = HiddenComponent(app, 'Foreign', path=tmp_path / 'foreign.sldprt')
+    # SOLIDWORKS may spell a component's path in another case, which only Windows ignores.
+    spell = str.upper if os.name == 'nt' else str
     assembly.GetComponents = lambda top_only: tuple(
-        SimpleNamespace(GetPathName=lambda path=part.path: path.upper()) for part in parts)
+        SimpleNamespace(GetPathName=lambda path=part.path: spell(path)) for part in parts)
     app.documents = [assembly, *parts, foreign]
     target = app.ActiveDoc = session._model = parts[0]
     target.dirty = False
